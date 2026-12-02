@@ -217,6 +217,12 @@ public final class ZeebePartitionFactory {
             partitionMeterRegistry);
     context.setDynamicPartitionConfig(initialPartitionConfig);
     context.setClusterConfigurationService(clusterConfigurationService);
+<<<<<<< HEAD
+=======
+    context.setBackupCompressor(backupCompressor);
+    context.setBackupFormatGate(BackupServiceTransitionStep.streamingBackupFormatGate(context));
+    context.setMembershipService(membershipService);
+>>>>>>> 259ebff3 (feat: hand leadership to a replica that can process the newer record)
 
     final PartitionTransition newTransitionBehavior =
         new PartitionTransitionImpl(generateTransitionSteps());
