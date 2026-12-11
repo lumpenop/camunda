@@ -148,6 +148,7 @@ public class RaftContext implements AutoCloseable, HealthMonitorable {
   private final ReceivableSnapshotStore persistedSnapshotStore;
   private final LogCompactor logCompactor;
   private volatile State state = State.ACTIVE;
+  private volatile boolean handlersRegistered;
   // Some fields are read by external threads. To ensure thread-safe access, we can use the lock for
   // synchronizing write and reads on such fields.
   private final Object externalAccessLock = new Object();
@@ -273,8 +274,6 @@ public class RaftContext implements AutoCloseable, HealthMonitorable {
     replicationMetrics.setAppendIndex(raftLog.getLastIndex());
     lastHeartbeat = System.currentTimeMillis();
 
-    // Register protocol listeners.
-    registerHandlers(protocol);
     started = true;
 
     if (meta.hasCommitIndex()) {
@@ -352,6 +351,16 @@ public class RaftContext implements AutoCloseable, HealthMonitorable {
     } catch (final Exception e) {
       LOGGER.error("Could not notify failure listeners", e);
     }
+  }
+
+  /**
+   * Registers the handlers of the server on its protocol, so that it answers the other members. The
+   * server that starts calls it once it owns its storage directory: a server that may not start
+   * must not take the requests of the server that runs on the directory.
+   */
+  public void registerHandlers() {
+    handlersRegistered = true;
+    registerHandlers(protocol);
   }
 
   /** Registers server handlers on the configured protocol. */
@@ -1000,8 +1009,12 @@ public class RaftContext implements AutoCloseable, HealthMonitorable {
         raftLog.getLastIndex());
     raftRoleMetrics.becomingInactive();
     started = false;
-    // Unregister protocol listeners.
-    unregisterHandlers(protocol);
+    // Unregister protocol listeners, if they are this server's: on a shared protocol, the ones of
+    // a server that was not allowed to start are the handlers of the server that runs.
+    if (handlersRegistered) {
+      handlersRegistered = false;
+      unregisterHandlers(protocol);
+    }
 
     // Stop the current role before closing the log. A running role may have queued tasks on the
     // thread context that append to the log, for example a leader coming out of joint consensus.
