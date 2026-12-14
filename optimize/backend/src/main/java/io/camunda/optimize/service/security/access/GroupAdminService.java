@@ -9,7 +9,6 @@ package io.camunda.optimize.service.security.access;
 
 import io.camunda.optimize.dto.optimize.access.GroupDto;
 import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
-import io.camunda.optimize.dto.optimize.access.RoleMemberDto;
 import io.camunda.optimize.dto.optimize.rest.Page;
 import io.camunda.optimize.dto.optimize.rest.pagination.PaginationRequestDto;
 import io.camunda.optimize.rest.exceptions.BadRequestException;
@@ -71,7 +70,7 @@ public class GroupAdminService {
       throw new OptimizeConflictException("Group '" + group.groupId() + "' already exists");
     }
     authorizationAdminService.deleteAllOf(AuthorizationOwnerType.GROUP, group.groupId());
-    removeRoleMemberships(group.groupId());
+    roleRepository.removeMemberFromAllRoles(EntityType.GROUP, group.groupId());
     if (!groupRepository.insertIfAbsent(group)) {
       throw new OptimizeConflictException("Group '" + group.groupId() + "' already exists");
     }
@@ -82,16 +81,8 @@ public class GroupAdminService {
   public void deleteGroup(final String groupId) {
     getGroup(groupId);
     authorizationAdminService.deleteAllOf(AuthorizationOwnerType.GROUP, groupId);
-    removeRoleMemberships(groupId);
+    roleRepository.removeMemberFromAllRoles(EntityType.GROUP, groupId);
     groupRepository.delete(groupId);
-  }
-
-  private void removeRoleMemberships(final String groupId) {
-    roleRepository
-        .getRoleIdsOfMembers(EntityType.GROUP, List.of(groupId))
-        .forEach(
-            roleId ->
-                roleRepository.removeMember(roleId, new RoleMemberDto(EntityType.GROUP, groupId)));
   }
 
   public Page<GroupMemberDto> getMembers(
@@ -107,13 +98,18 @@ public class GroupAdminService {
     getGroup(groupId);
     requireValidMember(type, memberId);
     validation.requireMemberExists(type, memberId);
-    groupRepository.addMember(groupId, new GroupMemberDto(type, memberId));
+    if (!groupRepository.addMember(groupId, new GroupMemberDto(type, memberId))) {
+      throw new OptimizeConflictException(
+          "'" + memberId + "' is already a member of group '" + groupId + "'");
+    }
   }
 
   public void removeMember(final String groupId, final EntityType type, final String memberId) {
     getGroup(groupId);
     requireValidMember(type, memberId);
-    groupRepository.removeMember(groupId, new GroupMemberDto(type, memberId));
+    if (!groupRepository.removeMember(groupId, new GroupMemberDto(type, memberId))) {
+      throw new NotFoundException("'" + memberId + "' is not a member of group '" + groupId + "'");
+    }
   }
 
   private void requireValidMember(final EntityType type, final String memberId) {

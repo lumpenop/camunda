@@ -128,6 +128,17 @@ final class InMemoryAccessStore {
     }
 
     @Override
+    public void removeMemberFromAllRoles(final EntityType memberType, final String memberId) {
+      members
+          .values()
+          .forEach(
+              roleMembers ->
+                  roleMembers.removeIf(
+                      member ->
+                          member.memberType() == memberType && member.memberId().equals(memberId)));
+    }
+
+    @Override
     public Set<String> getRoleIdsOfMembers(
         final EntityType memberType, final Collection<String> memberIds) {
       return members.entrySet().stream()
@@ -221,17 +232,15 @@ final class InMemoryAccessStore {
     }
 
     @Override
-    public void addMember(final String groupId, final GroupMemberDto member) {
+    public boolean addMember(final String groupId, final GroupMemberDto member) {
       final List<GroupMemberDto> groupMembers =
           members.computeIfAbsent(groupId, ignored -> new ArrayList<>());
-      if (!groupMembers.contains(member)) {
-        groupMembers.add(member);
-      }
+      return !groupMembers.contains(member) && groupMembers.add(member);
     }
 
     @Override
-    public void removeMember(final String groupId, final GroupMemberDto member) {
-      members.getOrDefault(groupId, new ArrayList<>()).remove(member);
+    public boolean removeMember(final String groupId, final GroupMemberDto member) {
+      return members.getOrDefault(groupId, new ArrayList<>()).remove(member);
     }
 
     @Override

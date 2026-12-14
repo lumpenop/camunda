@@ -58,11 +58,15 @@ public interface GroupRepository {
    */
   List<GroupMemberDto> getMembersIfExists(String groupId);
 
-  /** Adds the member to the group; a no-op when it is already a member. */
-  void addMember(String groupId, GroupMemberDto member);
+  /**
+   * @return false when the member already belonged to the group, which is left unchanged
+   */
+  boolean addMember(String groupId, GroupMemberDto member);
 
-  /** Removes the member from the group; a no-op when it is not a member. */
-  void removeMember(String groupId, GroupMemberDto member);
+  /**
+   * @return false when the member did not belong to the group
+   */
+  boolean removeMember(String groupId, GroupMemberDto member);
 
   /** Returns the ids of the groups that any of the given members belongs to. */
   Set<String> getGroupIdsOfMembers(EntityType memberType, Collection<String> memberIds);

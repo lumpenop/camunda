@@ -22,6 +22,7 @@ import static io.camunda.optimize.service.db.schema.index.GroupIndex.MEMBER_TYPE
 import co.elastic.clients.elasticsearch._types.ElasticsearchException;
 import co.elastic.clients.elasticsearch._types.OpType;
 import co.elastic.clients.elasticsearch._types.Refresh;
+import co.elastic.clients.elasticsearch._types.Result;
 import co.elastic.clients.elasticsearch._types.Time;
 import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.elasticsearch.core.GetResponse;
@@ -208,17 +209,23 @@ public class GroupRepositoryES implements GroupRepository {
   }
 
   @Override
-  public void addMember(final String groupId, final GroupMemberDto member) {
+  public boolean addMember(final String groupId, final GroupMemberDto member) {
     try {
       esClient.index(
           OptimizeIndexRequestBuilderES.of(
               b ->
                   b.optimizeIndex(esClient, GROUP_INDEX_NAME)
                       .id(member.documentId(groupId))
-                      // a join child must live on its parent's shard
                       .routing(GroupDto.documentId(groupId))
+                      .opType(OpType.Create)
                       .refresh(Refresh.True)
                       .document(member.toDocument(groupId))));
+      return true;
+    } catch (final ElasticsearchException e) {
+      if (e.status() == HttpStatus.CONFLICT.value()) {
+        return false;
+      }
+      throw e;
     } catch (final IOException e) {
       throw new OptimizeRuntimeException(
           "Could not add member " + member.memberId() + " to group " + groupId, e);
@@ -226,15 +233,18 @@ public class GroupRepositoryES implements GroupRepository {
   }
 
   @Override
-  public void removeMember(final String groupId, final GroupMemberDto member) {
+  public boolean removeMember(final String groupId, final GroupMemberDto member) {
     try {
-      esClient.delete(
-          OptimizeDeleteRequestBuilderES.of(
-              d ->
-                  d.optimizeIndex(esClient, GROUP_INDEX_NAME)
-                      .id(member.documentId(groupId))
-                      .routing(GroupDto.documentId(groupId))
-                      .refresh(Refresh.True)));
+      return esClient
+              .delete(
+                  OptimizeDeleteRequestBuilderES.of(
+                      d ->
+                          d.optimizeIndex(esClient, GROUP_INDEX_NAME)
+                              .id(member.documentId(groupId))
+                              .routing(GroupDto.documentId(groupId))
+                              .refresh(Refresh.True)))
+              .result()
+          == Result.Deleted;
     } catch (final IOException e) {
       throw new OptimizeRuntimeException(
           "Could not remove member " + member.memberId() + " from group " + groupId, e);

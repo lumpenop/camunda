@@ -142,6 +142,29 @@ class GroupAdminServiceTest {
   }
 
   @Test
+  void shouldRejectAddingAMemberThatIsAlreadyInTheGroup() {
+    // given
+    grantRootAdmin();
+    service.createGroup(new GroupDto("devs", "Devs", null));
+    service.addMember("devs", EntityType.USER, "alice");
+
+    // when / then
+    assertThatThrownBy(() -> service.addMember("devs", EntityType.USER, "alice"))
+        .isInstanceOf(OptimizeConflictException.class);
+  }
+
+  @Test
+  void shouldRejectRemovingAMemberThatIsNotInTheGroup() {
+    // given
+    grantRootAdmin();
+    service.createGroup(new GroupDto("devs", "Devs", null));
+
+    // when / then
+    assertThatThrownBy(() -> service.removeMember("devs", EntityType.USER, "alice"))
+        .isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
   void shouldCreateAGroupAndReadItBack() {
     // when
     final var created = service.createGroup(new GroupDto("devs", "Devs", "Developers"));

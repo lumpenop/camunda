@@ -154,11 +154,13 @@ public class GroupRepositoryIT extends AbstractBrokerlessZeebeCCSMIT {
     groupRepository.upsert(new GroupDto(groupId, "Analysts", null));
 
     // when
-    groupRepository.addMember(groupId, user);
+    final boolean first = groupRepository.addMember(groupId, user);
     groupRepository.addMember(groupId, mappingRule);
-    groupRepository.addMember(groupId, user);
+    final boolean again = groupRepository.addMember(groupId, user);
 
     // then
+    assertThat(first).isTrue();
+    assertThat(again).isFalse();
     assertThat(groupRepository.getMembers(groupId)).containsExactlyInAnyOrder(user, mappingRule);
   }
 
@@ -173,10 +175,14 @@ public class GroupRepositoryIT extends AbstractBrokerlessZeebeCCSMIT {
     groupRepository.addMember(groupId, kept);
 
     // when
-    groupRepository.removeMember(groupId, removed);
-    groupRepository.removeMember(groupId, new GroupMemberDto(EntityType.USER, uniqueId("user")));
+    final boolean removedOne = groupRepository.removeMember(groupId, removed);
+    final boolean removedStranger =
+        groupRepository.removeMember(
+            groupId, new GroupMemberDto(EntityType.USER, uniqueId("user")));
 
     // then
+    assertThat(removedOne).isTrue();
+    assertThat(removedStranger).isFalse();
     assertThat(groupRepository.getMembers(groupId)).containsExactly(kept);
   }
 

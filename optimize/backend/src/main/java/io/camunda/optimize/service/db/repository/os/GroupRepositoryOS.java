@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.opensearch.client.opensearch._types.OpType;
 import org.opensearch.client.opensearch._types.Refresh;
+import org.opensearch.client.opensearch._types.Result;
 import org.opensearch.client.opensearch._types.query_dsl.Query;
 import org.opensearch.client.opensearch.core.DeleteRequest;
 import org.opensearch.client.opensearch.core.GetRequest;
@@ -91,7 +92,7 @@ public class GroupRepositoryOS implements GroupRepository {
     if (get(group.groupId()).isEmpty()) {
       // an addMember racing a delete of this id can leave members behind; a new group must not
       // inherit them
-      osClient.deleteByQuery(membersOf(group.groupId()), true, GROUP_INDEX_NAME);
+      osClient.deleteByQuery(membersOf(group.groupId()), true, true, GROUP_INDEX_NAME);
     }
     index(group, OpType.Index);
   }
@@ -101,7 +102,7 @@ public class GroupRepositoryOS implements GroupRepository {
     if (get(group.groupId()).isPresent()) {
       return false;
     }
-    osClient.deleteByQuery(membersOf(group.groupId()), true, GROUP_INDEX_NAME);
+    osClient.deleteByQuery(membersOf(group.groupId()), true, true, GROUP_INDEX_NAME);
     try {
       index(group, OpType.Create);
       return true;
@@ -125,7 +126,7 @@ public class GroupRepositoryOS implements GroupRepository {
 
   @Override
   public void delete(final String groupId) {
-    osClient.deleteByQuery(membersOf(groupId), true, GROUP_INDEX_NAME);
+    osClient.deleteByQuery(membersOf(groupId), true, true, GROUP_INDEX_NAME);
     osClient.delete(
         new DeleteRequest.Builder()
             .index(GROUP_INDEX_NAME)
@@ -161,26 +162,37 @@ public class GroupRepositoryOS implements GroupRepository {
   }
 
   @Override
-  public void addMember(final String groupId, final GroupMemberDto member) {
-    osClient.index(
-        new IndexRequest.Builder<Map<String, Object>>()
-            .index(GROUP_INDEX_NAME)
-            .id(member.documentId(groupId))
-            // a join child must live on its parent's shard
-            .routing(GroupDto.documentId(groupId))
-            .refresh(Refresh.True)
-            .document(member.toDocument(groupId)));
+  public boolean addMember(final String groupId, final GroupMemberDto member) {
+    try {
+      osClient.index(
+          new IndexRequest.Builder<Map<String, Object>>()
+              .index(GROUP_INDEX_NAME)
+              .id(member.documentId(groupId))
+              .routing(GroupDto.documentId(groupId))
+              .opType(OpType.Create)
+              .refresh(Refresh.True)
+              .document(member.toDocument(groupId)));
+      return true;
+    } catch (final RuntimeException e) {
+      if (OpenSearchWriterUtil.isConflict(e)) {
+        return false;
+      }
+      throw e;
+    }
   }
 
   @Override
-  public void removeMember(final String groupId, final GroupMemberDto member) {
-    osClient.delete(
-        new DeleteRequest.Builder()
-            .index(GROUP_INDEX_NAME)
-            .id(member.documentId(groupId))
-            .routing(GroupDto.documentId(groupId))
-            .refresh(Refresh.True),
-        "Could not remove member " + member.memberId() + " from group " + groupId);
+  public boolean removeMember(final String groupId, final GroupMemberDto member) {
+    return osClient
+            .delete(
+                new DeleteRequest.Builder()
+                    .index(GROUP_INDEX_NAME)
+                    .id(member.documentId(groupId))
+                    .routing(GroupDto.documentId(groupId))
+                    .refresh(Refresh.True),
+                "Could not remove member " + member.memberId() + " from group " + groupId)
+            .result()
+        == Result.Deleted;
   }
 
   @Override
