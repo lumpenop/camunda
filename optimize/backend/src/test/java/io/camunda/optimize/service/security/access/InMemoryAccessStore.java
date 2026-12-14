@@ -244,6 +244,17 @@ final class InMemoryAccessStore {
     }
 
     @Override
+    public void removeMemberFromAllGroups(final EntityType memberType, final String memberId) {
+      members
+          .values()
+          .forEach(
+              list ->
+                  list.removeIf(
+                      member ->
+                          member.memberType() == memberType && member.memberId().equals(memberId)));
+    }
+
+    @Override
     public Set<String> getGroupIdsOfMembers(
         final EntityType memberType, final Collection<String> memberIds) {
       return members.entrySet().stream()

@@ -7,9 +7,7 @@
  */
 package io.camunda.optimize.service.security.access;
 
-import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
 import io.camunda.optimize.dto.optimize.access.MappingRuleDto;
-import io.camunda.optimize.dto.optimize.access.RoleMemberDto;
 import io.camunda.optimize.dto.optimize.rest.Page;
 import io.camunda.optimize.dto.optimize.rest.pagination.PaginationRequestDto;
 import io.camunda.optimize.rest.exceptions.NotFoundException;
@@ -19,7 +17,6 @@ import io.camunda.optimize.service.db.repository.RoleRepository;
 import io.camunda.optimize.service.exceptions.conflict.OptimizeConflictException;
 import io.camunda.security.api.model.authz.AuthorizationOwnerType;
 import io.camunda.security.api.model.authz.EntityType;
-import java.util.List;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 
@@ -102,17 +99,7 @@ public class MappingRuleAdminService {
   }
 
   private void removeMemberships(final String mappingRuleId) {
-    roleRepository
-        .getRoleIdsOfMembers(EntityType.MAPPING_RULE, List.of(mappingRuleId))
-        .forEach(
-            roleId ->
-                roleRepository.removeMember(
-                    roleId, new RoleMemberDto(EntityType.MAPPING_RULE, mappingRuleId)));
-    groupRepository
-        .getGroupIdsOfMembers(EntityType.MAPPING_RULE, List.of(mappingRuleId))
-        .forEach(
-            groupId ->
-                groupRepository.removeMember(
-                    groupId, new GroupMemberDto(EntityType.MAPPING_RULE, mappingRuleId)));
+    roleRepository.removeMemberFromAllRoles(EntityType.MAPPING_RULE, mappingRuleId);
+    groupRepository.removeMemberFromAllGroups(EntityType.MAPPING_RULE, mappingRuleId);
   }
 }
