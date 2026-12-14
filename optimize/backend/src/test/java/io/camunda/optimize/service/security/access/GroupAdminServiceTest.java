@@ -15,12 +15,14 @@ import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
 import io.camunda.optimize.dto.optimize.access.MappingRuleDto;
 import io.camunda.optimize.dto.optimize.access.RoleDto;
 import io.camunda.optimize.dto.optimize.access.RoleMemberDto;
+import io.camunda.optimize.dto.optimize.rest.pagination.PaginationRequestDto;
 import io.camunda.optimize.rest.exceptions.BadRequestException;
 import io.camunda.optimize.rest.exceptions.NotFoundException;
 import io.camunda.optimize.service.exceptions.conflict.OptimizeConflictException;
 import io.camunda.security.api.model.authz.AuthorizationOwnerType;
 import io.camunda.security.api.model.authz.EntityType;
 import io.camunda.security.spring.CamundaSecurityLibraryProperties;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class GroupAdminServiceTest {
@@ -128,14 +130,13 @@ class GroupAdminServiceTest {
     service.addMember("devs", EntityType.CLIENT, "svc");
 
     // then
-    assertThat(service.getMembers("devs"))
-        .containsExactly(new GroupMemberDto(EntityType.CLIENT, "svc"));
+    assertThat(membersOf("devs")).containsExactly(new GroupMemberDto(EntityType.CLIENT, "svc"));
 
     // when
     service.removeMember("devs", EntityType.CLIENT, "svc");
 
     // then
-    assertThat(service.getMembers("devs")).isEmpty();
+    assertThat(membersOf("devs")).isEmpty();
     assertThatThrownBy(() -> service.addMember("devs", EntityType.GROUP, "devs"))
         .isInstanceOf(BadRequestException.class);
   }
@@ -147,8 +148,55 @@ class GroupAdminServiceTest {
 
     // then
     assertThat(service.getGroup("devs")).isEqualTo(created);
-    assertThat(service.getGroups()).containsExactly(created);
-    assertThat(service.getMembers("devs")).isEmpty();
+    assertThat(service.getGroups(new PaginationRequestDto(100, 0)).getResults())
+        .containsExactly(created);
+    assertThat(membersOf("devs")).isEmpty();
+  }
+
+  @Test
+  void shouldReturnTheRequestedPageOfGroupsWithTheTotalOfAllGroups() {
+    // given
+    service.createGroup(new GroupDto("c", "C", null));
+    service.createGroup(new GroupDto("a", "A", null));
+    service.createGroup(new GroupDto("b", "B", null));
+
+    // when
+    final var page = service.getGroups(new PaginationRequestDto(1, 1));
+
+    // then
+    assertThat(page.getResults()).extracting(GroupDto::groupId).containsExactly("b");
+    assertThat(page.getTotal()).isEqualTo(3);
+  }
+
+  @Test
+  void shouldReturnTheRequestedPageOfMembers() {
+    // given
+    service.createGroup(new GroupDto("devs", "Devs", null));
+    service.addMember("devs", EntityType.CLIENT, "carol");
+    service.addMember("devs", EntityType.CLIENT, "alice");
+    service.addMember("devs", EntityType.CLIENT, "bob");
+
+    // when
+    final var page = service.getMembers("devs", new PaginationRequestDto(2, 1));
+
+    // then
+    assertThat(page.getResults())
+        .extracting(GroupMemberDto::memberId)
+        .containsExactly("bob", "carol");
+    assertThat(page.getTotal()).isEqualTo(3);
+  }
+
+  @Test
+  void shouldListTheFirstPageOfTheDefaultSizeWhenNoPageIsRequested() {
+    // given
+    service.createGroup(new GroupDto("devs", "Devs", null));
+
+    // when
+    final var page = service.getGroups(new PaginationRequestDto());
+
+    // then
+    assertThat(page.getOffset()).isEqualTo(AccessStoreValidation.DEFAULT_PAGE_OFFSET);
+    assertThat(page.getLimit()).isEqualTo(AccessStoreValidation.DEFAULT_PAGE_LIMIT);
   }
 
   @Test
@@ -201,5 +249,9 @@ class GroupAdminServiceTest {
   private void grantRootAdmin() {
     authorizationService.grant(AuthorizationOwnerType.USER, "root", "optimize");
     authorizationService.grant(AuthorizationOwnerType.USER, "root", "optimize-admin");
+  }
+
+  private List<GroupMemberDto> membersOf(final String groupId) {
+    return service.getMembers(groupId, new PaginationRequestDto(100, 0)).getResults();
   }
 }

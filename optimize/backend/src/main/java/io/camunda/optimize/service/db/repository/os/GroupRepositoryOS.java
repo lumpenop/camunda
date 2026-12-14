@@ -21,7 +21,9 @@ import static io.camunda.optimize.service.db.schema.index.GroupIndex.MEMBER_TYPE
 
 import io.camunda.optimize.dto.optimize.access.GroupDto;
 import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
+import io.camunda.optimize.dto.optimize.rest.Page;
 import io.camunda.optimize.service.db.os.OptimizeOpenSearchClient;
+import io.camunda.optimize.service.db.os.reader.OpensearchReaderUtil;
 import io.camunda.optimize.service.db.os.writer.OpenSearchWriterUtil;
 import io.camunda.optimize.service.db.repository.GroupRepository;
 import io.camunda.optimize.service.util.configuration.condition.OpenSearchCondition;
@@ -64,6 +66,19 @@ public class GroupRepositoryOS implements GroupRepository {
     return response.found()
         ? Optional.ofNullable(response.source()).map(GroupDto::fromDocument)
         : Optional.empty();
+  }
+
+  @Override
+  public Page<GroupDto> search(final int offset, final int limit) {
+    return OpensearchReaderUtil.searchPage(
+        osClient,
+        GROUP_INDEX_NAME,
+        term(JOIN, JOIN_PARENT),
+        List.of(GROUP_ID),
+        offset,
+        limit,
+        GroupDto::fromDocument,
+        "Could not read groups");
   }
 
   @Override
@@ -117,6 +132,20 @@ public class GroupRepositoryOS implements GroupRepository {
             .id(GroupDto.documentId(groupId))
             .refresh(Refresh.True),
         "Could not delete group " + groupId);
+  }
+
+  @Override
+  public Page<GroupMemberDto> searchMembers(
+      final String groupId, final int offset, final int limit) {
+    return OpensearchReaderUtil.searchPage(
+        osClient,
+        GROUP_INDEX_NAME,
+        membersOf(groupId),
+        List.of(MEMBER_ID, MEMBER_TYPE),
+        offset,
+        limit,
+        GroupMemberDto::fromDocument,
+        "Could not read members of group " + groupId);
   }
 
   @Override

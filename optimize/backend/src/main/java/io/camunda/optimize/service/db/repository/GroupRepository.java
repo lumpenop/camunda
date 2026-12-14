@@ -9,6 +9,7 @@ package io.camunda.optimize.service.db.repository;
 
 import io.camunda.optimize.dto.optimize.access.GroupDto;
 import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
+import io.camunda.optimize.dto.optimize.rest.Page;
 import io.camunda.security.api.model.authz.EntityType;
 import java.util.Collection;
 import java.util.List;
@@ -24,6 +25,9 @@ public interface GroupRepository {
   Optional<GroupDto> get(String groupId);
 
   List<GroupDto> getAll();
+
+  /** One page of the groups, ordered by group id. */
+  Page<GroupDto> search(int offset, int limit);
 
   /**
    * Inserts the group, or replaces it when one with the same id exists; members are kept. A new
@@ -44,6 +48,9 @@ public interface GroupRepository {
   void delete(String groupId);
 
   List<GroupMemberDto> getMembers(String groupId);
+
+  /** One page of the members of the group, ordered by member id and then member type. */
+  Page<GroupMemberDto> searchMembers(String groupId, int offset, int limit);
 
   /**
    * The members of the group, or none when the group does not exist, so members left without their

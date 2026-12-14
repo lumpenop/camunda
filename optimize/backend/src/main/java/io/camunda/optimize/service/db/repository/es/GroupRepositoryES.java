@@ -29,6 +29,7 @@ import co.elastic.clients.elasticsearch.core.SearchResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.camunda.optimize.dto.optimize.access.GroupDto;
 import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
+import io.camunda.optimize.dto.optimize.rest.Page;
 import io.camunda.optimize.service.db.es.OptimizeElasticsearchClient;
 import io.camunda.optimize.service.db.es.builders.OptimizeDeleteRequestBuilderES;
 import io.camunda.optimize.service.db.es.builders.OptimizeGetRequestBuilderES;
@@ -87,6 +88,19 @@ public class GroupRepositoryES implements GroupRepository {
     } catch (final IOException e) {
       throw new OptimizeRuntimeException("Could not read group " + groupId, e);
     }
+  }
+
+  @Override
+  public Page<GroupDto> search(final int offset, final int limit) {
+    return ElasticsearchReaderUtil.searchPage(
+        esClient,
+        GROUP_INDEX_NAME,
+        term(JOIN, JOIN_PARENT),
+        List.of(GROUP_ID),
+        offset,
+        limit,
+        GroupDto::fromDocument,
+        "Could not read groups");
   }
 
   @Override
@@ -161,6 +175,20 @@ public class GroupRepositoryES implements GroupRepository {
     } catch (final IOException e) {
       throw new OptimizeRuntimeException("Could not delete group " + groupId, e);
     }
+  }
+
+  @Override
+  public Page<GroupMemberDto> searchMembers(
+      final String groupId, final int offset, final int limit) {
+    return ElasticsearchReaderUtil.searchPage(
+        esClient,
+        GROUP_INDEX_NAME,
+        membersOf(groupId),
+        List.of(MEMBER_ID, MEMBER_TYPE),
+        offset,
+        limit,
+        GroupMemberDto::fromDocument,
+        "Could not read members of group " + groupId);
   }
 
   @Override

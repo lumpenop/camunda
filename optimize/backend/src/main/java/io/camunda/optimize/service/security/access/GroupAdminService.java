@@ -10,6 +10,8 @@ package io.camunda.optimize.service.security.access;
 import io.camunda.optimize.dto.optimize.access.GroupDto;
 import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
 import io.camunda.optimize.dto.optimize.access.RoleMemberDto;
+import io.camunda.optimize.dto.optimize.rest.Page;
+import io.camunda.optimize.dto.optimize.rest.pagination.PaginationRequestDto;
 import io.camunda.optimize.rest.exceptions.BadRequestException;
 import io.camunda.optimize.rest.exceptions.NotFoundException;
 import io.camunda.optimize.service.db.repository.GroupRepository;
@@ -51,8 +53,9 @@ public class GroupAdminService {
     this.authorizationAdminService = authorizationAdminService;
   }
 
-  public List<GroupDto> getGroups() {
-    return groupRepository.getAll();
+  public Page<GroupDto> getGroups(final PaginationRequestDto pagination) {
+    return groupRepository.search(
+        AccessStoreValidation.offsetOf(pagination), AccessStoreValidation.limitOf(pagination));
   }
 
   public GroupDto getGroup(final String groupId) {
@@ -91,9 +94,13 @@ public class GroupAdminService {
                 roleRepository.removeMember(roleId, new RoleMemberDto(EntityType.GROUP, groupId)));
   }
 
-  public List<GroupMemberDto> getMembers(final String groupId) {
+  public Page<GroupMemberDto> getMembers(
+      final String groupId, final PaginationRequestDto pagination) {
     getGroup(groupId);
-    return groupRepository.getMembers(groupId);
+    return groupRepository.searchMembers(
+        groupId,
+        AccessStoreValidation.offsetOf(pagination),
+        AccessStoreValidation.limitOf(pagination));
   }
 
   public void addMember(final String groupId, final EntityType type, final String memberId) {

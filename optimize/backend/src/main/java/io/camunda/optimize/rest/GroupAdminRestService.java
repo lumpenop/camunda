@@ -11,11 +11,13 @@ import static io.camunda.optimize.tomcat.OptimizeResourceConstants.REST_API_PATH
 
 import io.camunda.optimize.dto.optimize.access.GroupDto;
 import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
+import io.camunda.optimize.dto.optimize.rest.Page;
+import io.camunda.optimize.dto.optimize.rest.pagination.PaginationRequestDto;
 import io.camunda.optimize.rest.security.csl.OptimizeAdminAccessFilter;
 import io.camunda.optimize.service.security.access.CslAccessStoreCondition;
 import io.camunda.optimize.service.security.access.GroupAdminService;
 import io.camunda.security.api.model.authz.EntityType;
-import java.util.List;
+import jakarta.validation.Valid;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpStatus;
@@ -50,8 +52,8 @@ public class GroupAdminRestService {
   }
 
   @GetMapping
-  public List<GroupDto> getGroups() {
-    return service.getGroups();
+  public Page<GroupDto> getGroups(@Valid final PaginationRequestDto pagination) {
+    return service.getGroups(pagination);
   }
 
   @GetMapping("/{groupId}")
@@ -72,8 +74,9 @@ public class GroupAdminRestService {
   }
 
   @GetMapping("/{groupId}/members")
-  public List<GroupMemberDto> getMembers(@PathVariable final String groupId) {
-    return service.getMembers(groupId);
+  public Page<GroupMemberDto> getMembers(
+      @PathVariable final String groupId, @Valid final PaginationRequestDto pagination) {
+    return service.getMembers(groupId, pagination);
   }
 
   @PutMapping("/{groupId}/members/{memberType}/{memberId}")

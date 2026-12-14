@@ -159,6 +159,19 @@ final class InMemoryAccessStore {
     }
 
     @Override
+    public Page<GroupDto> search(final int offset, final int limit) {
+      final List<GroupDto> sorted =
+          groups.values().stream().sorted(Comparator.comparing(GroupDto::groupId)).toList();
+      return new Page<>(
+          offset,
+          limit,
+          (long) sorted.size(),
+          "groupId",
+          SortOrder.ASC,
+          sorted.stream().skip(offset).limit(limit).toList());
+    }
+
+    @Override
     public void upsert(final GroupDto group) {
       groups.put(group.groupId(), group);
     }
@@ -182,6 +195,24 @@ final class InMemoryAccessStore {
     @Override
     public List<GroupMemberDto> getMembers(final String groupId) {
       return List.copyOf(members.getOrDefault(groupId, List.of()));
+    }
+
+    @Override
+    public Page<GroupMemberDto> searchMembers(
+        final String groupId, final int offset, final int limit) {
+      final List<GroupMemberDto> sorted =
+          getMembers(groupId).stream()
+              .sorted(
+                  Comparator.comparing(GroupMemberDto::memberId)
+                      .thenComparing(GroupMemberDto::memberType))
+              .toList();
+      return new Page<>(
+          offset,
+          limit,
+          (long) sorted.size(),
+          "memberId",
+          SortOrder.ASC,
+          sorted.stream().skip(offset).limit(limit).toList());
     }
 
     @Override

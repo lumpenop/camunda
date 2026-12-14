@@ -106,6 +106,45 @@ public class GroupRepositoryIT extends AbstractBrokerlessZeebeCCSMIT {
   }
 
   @Test
+  void shouldReturnOnePageOfGroupsOrderedByGroupId() {
+    // given
+    final String prefix = uniqueId("group");
+    groupRepository.upsert(new GroupDto(prefix + "-c", "C", null));
+    groupRepository.upsert(new GroupDto(prefix + "-a", "A", null));
+    groupRepository.upsert(new GroupDto(prefix + "-b", "B", null));
+
+    // when
+    final var all = groupRepository.search(0, 1000);
+    final var first = groupRepository.search(0, 1);
+
+    // then
+    assertThat(all.getResults())
+        .extracting(GroupDto::groupId)
+        .filteredOn(id -> id.startsWith(prefix))
+        .containsExactly(prefix + "-a", prefix + "-b", prefix + "-c");
+    assertThat(all.getTotal()).isGreaterThanOrEqualTo(3);
+    assertThat(first.getResults()).hasSize(1);
+    assertThat(first.getTotal()).isEqualTo(all.getTotal());
+  }
+
+  @Test
+  void shouldReturnOnePageOfMembersOrderedByMemberId() {
+    // given
+    final String groupId = uniqueId("group");
+    groupRepository.upsert(new GroupDto(groupId, "Analysts", null));
+    groupRepository.addMember(groupId, new GroupMemberDto(EntityType.USER, "carol"));
+    groupRepository.addMember(groupId, new GroupMemberDto(EntityType.USER, "alice"));
+    groupRepository.addMember(groupId, new GroupMemberDto(EntityType.USER, "bob"));
+
+    // when
+    final var page = groupRepository.searchMembers(groupId, 1, 1);
+
+    // then
+    assertThat(page.getResults()).extracting(GroupMemberDto::memberId).containsExactly("bob");
+    assertThat(page.getTotal()).isEqualTo(3);
+  }
+
+  @Test
   void shouldAddMembersOnce() {
     // given
     final String groupId = uniqueId("group");
