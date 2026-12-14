@@ -10,7 +10,6 @@ package io.camunda.exporter.tasks.incident;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -74,7 +73,7 @@ final class IncidentUpdateTaskTest {
 
   @BeforeEach
   void beforeEach() {
-    when(repository.getPendingIncidentsBatch(anyLong(), anyInt()))
+    when(repository.getPendingIncidentsBatch(any(), anyInt()))
         .thenReturn(
             CompletableFuture.completedFuture(
                 new PendingIncidentUpdateBatch(-1, Collections.emptyMap())));
@@ -101,13 +100,14 @@ final class IncidentUpdateTaskTest {
     final var task =
         new IncidentUpdateTask(
             metadata, repository, false, 10, EXECUTOR, incidentNotifier, metrics, LOGGER);
-    metadata.setLastIncidentUpdatePosition(5);
+    metadata.setIncidentQueueState(IncidentQueueState.of(5));
 
     // when
     task.execute().toCompletableFuture().join();
 
     // then
-    Mockito.verify(repository).getPendingIncidentsBatch(Mockito.eq(5L), anyInt());
+    Mockito.verify(repository)
+        .getPendingIncidentsBatch(Mockito.eq(IncidentQueueState.of(5L)), anyInt());
   }
 
   @Test
@@ -121,7 +121,7 @@ final class IncidentUpdateTaskTest {
     task.execute().toCompletableFuture().join();
 
     // then
-    Mockito.verify(repository).getPendingIncidentsBatch(anyLong(), Mockito.eq(10));
+    Mockito.verify(repository).getPendingIncidentsBatch(any(), Mockito.eq(10));
   }
 
   private IncidentNotifier createIncidentNotifier() {
@@ -186,7 +186,7 @@ final class IncidentUpdateTaskTest {
 
     @BeforeEach
     void beforeEach() {
-      when(repository.getPendingIncidentsBatch(anyLong(), anyInt()))
+      when(repository.getPendingIncidentsBatch(any(), anyInt()))
           .thenReturn(
               CompletableFuture.completedFuture(
                   new PendingIncidentUpdateBatch(
@@ -239,7 +239,8 @@ final class IncidentUpdateTaskTest {
       task.execute().toCompletableFuture().join();
 
       // then
-      assertThat(metadata.getLastIncidentUpdatePosition()).isEqualTo(highestPosition);
+      assertThat(metadata.getIncidentQueueState())
+          .isEqualTo(IncidentQueueState.of(highestPosition));
     }
 
     @Test
@@ -315,7 +316,7 @@ final class IncidentUpdateTaskTest {
       verify(repository, never()).bulkUpdate(any(NonIncidentBulkUpdate.class));
       verify(repository, never()).bulkUpdate(any(IncidentBulkUpdate.class));
       verify(incidentNotifier, never()).notifyAsync(any());
-      assertThat(metadata.getLastIncidentUpdatePosition()).isEqualTo(-1L);
+      assertThat(metadata.getIncidentQueueState()).isEqualTo(IncidentQueueState.none());
     }
 
     @Test
@@ -368,7 +369,8 @@ final class IncidentUpdateTaskTest {
       assertThat(nonIncidentBulkUpdate.flowNodeInstanceRequests())
           .hasSize(1)
           .containsExactlyInAnyOrder(new FlowNodeInstanceUpdate("4", "flow-nodes", true));
-      assertThat(metadata.getLastIncidentUpdatePosition()).isEqualTo(highestPosition);
+      assertThat(metadata.getIncidentQueueState())
+          .isEqualTo(IncidentQueueState.of(highestPosition));
       verify(metrics).recordIncidentUpdatesProcessed(1);
       verify(metrics).recordIncidentUpdatesDocumentsUpdated(4);
     }
@@ -410,7 +412,8 @@ final class IncidentUpdateTaskTest {
           .containsExactlyInAnyOrder(
               new IncidentUpdate("5", "incidents", IncidentState.ACTIVE, "PI_3/FNI_4"));
 
-      assertThat(metadata.getLastIncidentUpdatePosition()).isEqualTo(highestPosition);
+      assertThat(metadata.getIncidentQueueState())
+          .isEqualTo(IncidentQueueState.of(highestPosition));
     }
 
     @Test
@@ -683,7 +686,7 @@ final class IncidentUpdateTaskTest {
           .thenReturn(
               CompletableFuture.completedFuture(
                   List.of(new ActiveIncident(incident.id(), incidentEntity.getTreePath()))));
-      when(repository.getPendingIncidentsBatch(anyLong(), anyInt()))
+      when(repository.getPendingIncidentsBatch(any(), anyInt()))
           .thenReturn(
               CompletableFuture.completedFuture(
                   new PendingIncidentUpdateBatch(
@@ -746,7 +749,7 @@ final class IncidentUpdateTaskTest {
                   List.of(
                       new ActiveIncident("30", new TreePath().startTreePath("1").toString()),
                       new ActiveIncident(incident.id(), incidentEntity.getTreePath()))));
-      when(repository.getPendingIncidentsBatch(anyLong(), anyInt()))
+      when(repository.getPendingIncidentsBatch(any(), anyInt()))
           .thenReturn(
               CompletableFuture.completedFuture(
                   new PendingIncidentUpdateBatch(
@@ -843,7 +846,7 @@ final class IncidentUpdateTaskTest {
 
     @BeforeEach
     void beforeEach() {
-      when(repository.getPendingIncidentsBatch(anyLong(), anyInt()))
+      when(repository.getPendingIncidentsBatch(any(), anyInt()))
           .thenReturn(
               CompletableFuture.completedFuture(
                   new PendingIncidentUpdateBatch(
@@ -969,7 +972,7 @@ final class IncidentUpdateTaskTest {
           .failsWithin(TIMEOUT)
           .withThrowableThat()
           .withRootCauseInstanceOf(BulkRequestTooLargeException.class);
-      assertThat(metadata.getLastIncidentUpdatePosition()).isEqualTo(-1);
+      assertThat(metadata.getIncidentQueueState()).isEqualTo(IncidentQueueState.none());
     }
 
     private IncidentUpdateTask createTask(final int batchSize) {
@@ -995,7 +998,7 @@ final class IncidentUpdateTaskTest {
 
     private List<Integer> readSizes() {
       final var sizes = ArgumentCaptor.forClass(Integer.class);
-      verify(repository, atLeastOnce()).getPendingIncidentsBatch(anyLong(), sizes.capture());
+      verify(repository, atLeastOnce()).getPendingIncidentsBatch(any(), sizes.capture());
       return sizes.getAllValues();
     }
   }

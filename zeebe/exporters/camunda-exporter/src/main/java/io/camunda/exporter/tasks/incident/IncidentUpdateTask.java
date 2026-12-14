@@ -215,7 +215,7 @@ public final class IncidentUpdateTask implements BackgroundTask {
                   documentsUpdated,
                   batch.highestPosition());
 
-              metadata.setLastIncidentUpdatePosition(batch.highestPosition());
+              metadata.setIncidentQueueState(IncidentQueueState.of(batch.highestPosition()));
               batchSize.reset();
 
               metrics.recordIncidentUpdatesProcessed(incidentCount);
@@ -808,7 +808,7 @@ public final class IncidentUpdateTask implements BackgroundTask {
       final IncidentsState state) {
     final IncidentUpdateRepository.PendingIncidentUpdateBatch pendingIncidentsBatch =
         repository
-            .getPendingIncidentsBatch(metadata.getLastIncidentUpdatePosition(), batchSize.current())
+            .getPendingIncidentsBatch(metadata.getIncidentQueueState(), batchSize.current())
             .toCompletableFuture()
             .join();
 
