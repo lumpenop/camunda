@@ -10,10 +10,12 @@ package io.camunda.optimize.rest;
 import static io.camunda.optimize.tomcat.OptimizeResourceConstants.REST_API_PATH;
 
 import io.camunda.optimize.dto.optimize.access.MappingRuleDto;
+import io.camunda.optimize.dto.optimize.rest.Page;
+import io.camunda.optimize.dto.optimize.rest.pagination.PaginationRequestDto;
 import io.camunda.optimize.rest.security.csl.OptimizeAdminAccessFilter;
 import io.camunda.optimize.service.security.access.CslAccessStoreCondition;
 import io.camunda.optimize.service.security.access.MappingRuleAdminService;
-import java.util.List;
+import jakarta.validation.Valid;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -45,8 +47,8 @@ public class MappingRuleAdminRestService {
   }
 
   @GetMapping
-  public List<MappingRuleDto> getMappingRules() {
-    return service.getMappingRules();
+  public Page<MappingRuleDto> getMappingRules(@Valid final PaginationRequestDto pagination) {
+    return service.getMappingRules(pagination);
   }
 
   @GetMapping("/{mappingRuleId}")

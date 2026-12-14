@@ -10,6 +10,8 @@ package io.camunda.optimize.service.security.access;
 import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
 import io.camunda.optimize.dto.optimize.access.MappingRuleDto;
 import io.camunda.optimize.dto.optimize.access.RoleMemberDto;
+import io.camunda.optimize.dto.optimize.rest.Page;
+import io.camunda.optimize.dto.optimize.rest.pagination.PaginationRequestDto;
 import io.camunda.optimize.rest.exceptions.NotFoundException;
 import io.camunda.optimize.service.db.repository.GroupRepository;
 import io.camunda.optimize.service.db.repository.MappingRuleRepository;
@@ -48,8 +50,9 @@ public class MappingRuleAdminService {
     this.authorizationAdminService = authorizationAdminService;
   }
 
-  public List<MappingRuleDto> getMappingRules() {
-    return mappingRuleRepository.getAll();
+  public Page<MappingRuleDto> getMappingRules(final PaginationRequestDto pagination) {
+    return mappingRuleRepository.search(
+        AccessStoreValidation.offsetOf(pagination), AccessStoreValidation.limitOf(pagination));
   }
 
   public MappingRuleDto getMappingRule(final String mappingRuleId) {

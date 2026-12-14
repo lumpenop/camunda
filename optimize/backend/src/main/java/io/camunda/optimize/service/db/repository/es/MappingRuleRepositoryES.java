@@ -13,15 +13,18 @@ import static io.camunda.optimize.service.db.es.client.dsl.QueryDSL.and;
 import static io.camunda.optimize.service.db.es.client.dsl.QueryDSL.term;
 import static io.camunda.optimize.service.db.schema.index.MappingRuleIndex.CLAIM_NAME;
 import static io.camunda.optimize.service.db.schema.index.MappingRuleIndex.CLAIM_VALUE;
+import static io.camunda.optimize.service.db.schema.index.MappingRuleIndex.MAPPING_RULE_ID;
 
 import co.elastic.clients.elasticsearch._types.ElasticsearchException;
 import co.elastic.clients.elasticsearch._types.OpType;
 import co.elastic.clients.elasticsearch._types.Refresh;
 import co.elastic.clients.elasticsearch._types.Time;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.elasticsearch.core.GetResponse;
 import co.elastic.clients.elasticsearch.core.SearchResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.camunda.optimize.dto.optimize.access.MappingRuleDto;
+import io.camunda.optimize.dto.optimize.rest.Page;
 import io.camunda.optimize.service.db.es.OptimizeElasticsearchClient;
 import io.camunda.optimize.service.db.es.builders.OptimizeDeleteRequestBuilderES;
 import io.camunda.optimize.service.db.es.builders.OptimizeGetRequestBuilderES;
@@ -94,6 +97,19 @@ public class MappingRuleRepositoryES implements MappingRuleRepository {
         .findFirst()
         .flatMap(hit -> Optional.ofNullable(hit.source()))
         .map(MappingRuleDto::fromDocument);
+  }
+
+  @Override
+  public Page<MappingRuleDto> search(final int offset, final int limit) {
+    return ElasticsearchReaderUtil.searchPage(
+        esClient,
+        MAPPING_RULE_INDEX_NAME,
+        Query.of(q -> q.matchAll(m -> m)),
+        List.of(MAPPING_RULE_ID),
+        offset,
+        limit,
+        MappingRuleDto::fromDocument,
+        "Could not read mapping rules");
   }
 
   @Override

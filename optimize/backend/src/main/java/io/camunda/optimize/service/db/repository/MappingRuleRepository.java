@@ -8,6 +8,7 @@
 package io.camunda.optimize.service.db.repository;
 
 import io.camunda.optimize.dto.optimize.access.MappingRuleDto;
+import io.camunda.optimize.dto.optimize.rest.Page;
 import java.util.List;
 import java.util.Optional;
 
@@ -24,6 +25,9 @@ public interface MappingRuleRepository {
 
   /** Returns every mapping rule, as CSL matches the token claims against all of them. */
   List<MappingRuleDto> getAll();
+
+  /** One page of the mapping rules, ordered by mapping rule id. */
+  Page<MappingRuleDto> search(int offset, int limit);
 
   /** Inserts the mapping rule, or replaces it when one with the same id exists. */
   void upsert(MappingRuleDto mappingRule);

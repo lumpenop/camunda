@@ -281,6 +281,21 @@ final class InMemoryAccessStore {
     }
 
     @Override
+    public Page<MappingRuleDto> search(final int offset, final int limit) {
+      final List<MappingRuleDto> sorted =
+          mappingRules.values().stream()
+              .sorted(Comparator.comparing(MappingRuleDto::mappingRuleId))
+              .toList();
+      return new Page<>(
+          offset,
+          limit,
+          (long) sorted.size(),
+          "mappingRuleId",
+          SortOrder.ASC,
+          sorted.stream().skip(offset).limit(limit).toList());
+    }
+
+    @Override
     public void upsert(final MappingRuleDto mappingRule) {
       mappingRules.put(mappingRule.mappingRuleId(), mappingRule);
     }

@@ -15,6 +15,7 @@ import io.camunda.optimize.dto.optimize.access.GroupMemberDto;
 import io.camunda.optimize.dto.optimize.access.MappingRuleDto;
 import io.camunda.optimize.dto.optimize.access.RoleDto;
 import io.camunda.optimize.dto.optimize.access.RoleMemberDto;
+import io.camunda.optimize.dto.optimize.rest.pagination.PaginationRequestDto;
 import io.camunda.optimize.rest.exceptions.BadRequestException;
 import io.camunda.optimize.service.exceptions.conflict.OptimizeConflictException;
 import io.camunda.security.api.model.authz.AuthorizationOwnerType;
@@ -156,7 +157,36 @@ class MappingRuleAdminServiceTest {
 
     // then
     assertThat(service.getMappingRule("mr")).isEqualTo(created);
-    assertThat(service.getMappingRules()).containsExactly(created);
+    assertThat(service.getMappingRules(new PaginationRequestDto(100, 0)).getResults())
+        .containsExactly(created);
+  }
+
+  @Test
+  void shouldReturnTheRequestedPageOfMappingRulesWithTheTotalOfAllOfThem() {
+    // given
+    service.createMappingRule(new MappingRuleDto("c", "groups", "c", "C"));
+    service.createMappingRule(new MappingRuleDto("a", "groups", "a", "A"));
+    service.createMappingRule(new MappingRuleDto("b", "groups", "b", "B"));
+
+    // when
+    final var page = service.getMappingRules(new PaginationRequestDto(1, 1));
+
+    // then
+    assertThat(page.getResults()).extracting(MappingRuleDto::mappingRuleId).containsExactly("b");
+    assertThat(page.getTotal()).isEqualTo(3);
+  }
+
+  @Test
+  void shouldListTheFirstPageOfTheDefaultSizeWhenNoPageIsRequested() {
+    // given
+    service.createMappingRule(new MappingRuleDto("mr", "groups", "ops", "Ops"));
+
+    // when
+    final var page = service.getMappingRules(new PaginationRequestDto());
+
+    // then
+    assertThat(page.getOffset()).isEqualTo(AccessStoreValidation.DEFAULT_PAGE_OFFSET);
+    assertThat(page.getLimit()).isEqualTo(AccessStoreValidation.DEFAULT_PAGE_LIMIT);
   }
 
   @Test
