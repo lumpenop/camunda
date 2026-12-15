@@ -14,6 +14,7 @@ import io.camunda.cluster.PartitionId;
 import io.camunda.zeebe.backup.upload.FileUploadProgress;
 import io.camunda.zeebe.backup.upload.UploadProgress;
 import io.camunda.zeebe.backup.upload.UploadedPosition;
+import io.camunda.zeebe.broker.system.configuration.backup.BackupCfg;
 import io.camunda.zeebe.broker.system.partitions.PartitionMessagingService;
 import io.camunda.zeebe.scheduler.clock.ControlledActorClock;
 import io.camunda.zeebe.scheduler.testing.ControlledActorSchedulerExtension;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 final class UploadProgressDistributionServiceTest {
 
+  private static final BackupCfg BACKUP = new BackupCfg();
   private static final PartitionId PARTITION = new PartitionId("tenant-a", 1);
   private static final Duration INTERVAL = Duration.ofSeconds(5);
 
@@ -45,13 +47,43 @@ final class UploadProgressDistributionServiceTest {
   @Test
   void shouldScopeSubjectsByPhysicalTenantAndPartition() {
     // when
-    final var subjectA = UploadProgressDistributionService.subjectFor(new PartitionId("t1", 1));
-    final var subjectB = UploadProgressDistributionService.subjectFor(new PartitionId("t2", 1));
-    final var subjectA2 = UploadProgressDistributionService.subjectFor(new PartitionId("t1", 2));
+    final var subjectA =
+        UploadProgressDistributionService.subjectFor(new PartitionId("t1", 1), BACKUP);
+    final var subjectB =
+        UploadProgressDistributionService.subjectFor(new PartitionId("t2", 1), BACKUP);
+    final var subjectA2 =
+        UploadProgressDistributionService.subjectFor(new PartitionId("t1", 2), BACKUP);
 
     // then
     assertThat(subjectA).isNotEqualTo(subjectB);
     assertThat(subjectA).isNotEqualTo(subjectA2);
+  }
+
+  @Test
+  void shouldIgnoreSameTermBroadcastFromAnotherPrefix(@TempDir final Path dir) {
+    // given
+    final var bus = new InMemoryMessagingBus();
+    final var cfg = new BackupCfg();
+    cfg.setStore(BackupCfg.BackupStoreType.S3);
+    cfg.getS3().setBucketName("bucket");
+    cfg.getS3().setBasePath("old");
+    final var oldSubject = UploadProgressDistributionService.subjectFor(PARTITION, cfg);
+    cfg.getS3().setBasePath("new");
+    final var progress = FileUploadProgress.open(dir);
+    final var follower =
+        new UploadProgressDistributionService(
+            cfg, PARTITION, 5L, () -> 5L, Role.FOLLOWER, progress, bus, INTERVAL);
+    scheduler.submitActor(follower);
+    scheduler.workUntilDone();
+
+    // when
+    bus.broadcast(oldSubject, message(5L, -1L, UploadedPosition.of("history", 10, 100, true)));
+    scheduler.workUntilDone();
+
+    // then
+    assertThat(progress.verified()).isEmpty();
+    follower.closeAsync();
+    scheduler.workUntilDone();
   }
 
   @Test
@@ -115,6 +147,25 @@ final class UploadProgressDistributionServiceTest {
   }
 
   @Test
+  void shouldNotBroadcastUnverifiedProgressOnStartupOrPeriodicTicks(@TempDir final Path dir) {
+    // given
+    final var bus = new InMemoryMessagingBus();
+    FileUploadProgress.open(dir).advance(UploadedPosition.of("hist-1", 42, 420, true));
+    final var leader = newService(3L, Role.LEADER, FileUploadProgress.open(dir), bus);
+
+    // when
+    scheduler.submitActor(leader);
+    scheduler.workUntilDone();
+    clock.addTime(INTERVAL);
+    scheduler.workUntilDone();
+
+    // then
+    assertThat(bus.sentPayloads).isEmpty();
+    leader.closeAsync();
+    scheduler.workUntilDone();
+  }
+
+  @Test
   void shouldBroadcastExistingProgressImmediatelyOnLeaderStartAndStopAfterClose(
       @TempDir final Path leaderDir, @TempDir final Path followerDir) {
     // given - leader already has persisted progress before the actor starts
@@ -157,7 +208,7 @@ final class UploadProgressDistributionServiceTest {
     final var follower = newService(5L, Role.FOLLOWER, followerProgress, bus);
     scheduler.submitActor(follower);
     scheduler.workUntilDone();
-    final var subject = UploadProgressDistributionService.subjectFor(PARTITION);
+    final var subject = UploadProgressDistributionService.subjectFor(PARTITION, BACKUP);
 
     // when / then - malformed payload and stale term (< 5) are ignored
     bus.broadcast(subject, ByteBuffer.wrap(new byte[] {1, 2, 3}));
@@ -167,7 +218,7 @@ final class UploadProgressDistributionServiceTest {
 
     // when / then - term 5 and higher term 6 are accepted
     final var p1 = UploadedPosition.of("hist-1", 10, 100, true);
-    final var p2 = UploadedPosition.of("hist-1", 20, 200, false);
+    final var p2 = UploadedPosition.of("hist-1", 5, 50, false);
     bus.broadcast(subject, message(5L, -1L, p1));
     scheduler.workUntilDone();
     assertThat(followerProgress.current()).contains(p1);
@@ -194,7 +245,7 @@ final class UploadProgressDistributionServiceTest {
     final var follower = newService(5L, Role.FOLLOWER, followerProgress, bus);
     scheduler.submitActor(follower);
     scheduler.workUntilDone();
-    final var subject = UploadProgressDistributionService.subjectFor(PARTITION);
+    final var subject = UploadProgressDistributionService.subjectFor(PARTITION, BACKUP);
     bus.broadcast(subject, message(5L, -1L, UploadedPosition.of("hist-1", 50, 500, true)));
     scheduler.workUntilDone();
 
@@ -224,7 +275,7 @@ final class UploadProgressDistributionServiceTest {
     final var follower = newService(5L, Role.FOLLOWER, followerProgress, bus);
     scheduler.submitActor(follower);
     scheduler.workUntilDone();
-    final var subject = UploadProgressDistributionService.subjectFor(PARTITION);
+    final var subject = UploadProgressDistributionService.subjectFor(PARTITION, BACKUP);
     bus.broadcast(subject, message(5L, -1L, UploadedPosition.of("hist-1", 50, 500, true)));
     scheduler.workUntilDone();
 
@@ -315,7 +366,7 @@ final class UploadProgressDistributionServiceTest {
     final var follower = newService(1L, Role.FOLLOWER, UploadProgress.empty(), bus);
     scheduler.submitActor(follower);
     scheduler.workUntilDone();
-    final var subject = UploadProgressDistributionService.subjectFor(PARTITION);
+    final var subject = UploadProgressDistributionService.subjectFor(PARTITION, BACKUP);
     assertThat(bus.subscribers.get(subject)).hasSize(1);
 
     // when
@@ -332,28 +383,32 @@ final class UploadProgressDistributionServiceTest {
     final var bus = new InMemoryMessagingBus();
     final var liveTerm = new AtomicLong(5L);
     final var followerProgress = FileUploadProgress.open(tempDir.resolve("live-term"));
+    followerProgress.beginTerm(() -> liveTerm.get() <= 5L);
     final var follower =
         new UploadProgressDistributionService(
-            PARTITION, 5L, liveTerm::get, Role.FOLLOWER, followerProgress, bus, INTERVAL);
+            BACKUP, PARTITION, 5L, liveTerm::get, Role.FOLLOWER, followerProgress, bus, INTERVAL);
     scheduler.submitActor(follower);
     scheduler.workUntilDone();
-    final var subject = UploadProgressDistributionService.subjectFor(PARTITION);
+    final var subject = UploadProgressDistributionService.subjectFor(PARTITION, BACKUP);
     final var p1 = UploadedPosition.of("hist-1", 10L, 100L, true);
     bus.broadcast(subject, message(5L, -1L, p1));
     scheduler.workUntilDone();
     assertThat(followerProgress.current()).contains(p1);
 
     // when - live term advances to 6 without role transition, then stale term-5 message arrives
+    assertThat(followerProgress.verified()).contains(p1);
     liveTerm.set(6L);
+    assertThat(followerProgress.verified()).isEmpty();
     bus.broadcast(subject, message(5L, -1L, UploadedPosition.of("hist-1", 20L, 200L, true)));
     scheduler.workUntilDone();
 
-    // then - stale term-5 message is rejected, while term-6 message is accepted
+    // then - the old term no longer enables compaction; the new leader can reset progress
     assertThat(followerProgress.current()).contains(p1);
-    final var p2 = UploadedPosition.of("hist-1", 20L, 200L, true);
+    assertThat(followerProgress.verified()).isEmpty();
+    final var p2 = UploadedPosition.of("hist-1", 5L, 50L, true);
     bus.broadcast(subject, message(6L, -1L, p2));
     scheduler.workUntilDone();
-    assertThat(followerProgress.current()).contains(p2);
+    assertThat(followerProgress.verified()).contains(p2);
 
     follower.closeAsync();
     scheduler.workUntilDone();
@@ -370,7 +425,7 @@ final class UploadProgressDistributionServiceTest {
       final UploadProgress uploadProgress,
       final PartitionMessagingService messagingService) {
     return new UploadProgressDistributionService(
-        PARTITION, term, () -> term, role, uploadProgress, messagingService, INTERVAL);
+        BACKUP, PARTITION, term, () -> term, role, uploadProgress, messagingService, INTERVAL);
   }
 
   private static final class InMemoryMessagingBus implements PartitionMessagingService {

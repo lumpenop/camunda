@@ -46,14 +46,18 @@ public final class UploadProgressTransitionStep implements PartitionTransitionSt
       return CompletableActorFuture.completed(null);
     }
 
+    // During a rolling restart the previous leader may have confirmed a different store.
+    final var progress = context.getUploadProgress();
     final var raftPartition = context.getRaftPartition();
+    progress.beginTerm(() -> raftPartition == null || raftPartition.term() <= term);
     final var service =
         new UploadProgressDistributionService(
+            context.getBrokerCfg().getData().getBackup(),
             context.partitionId(),
             term,
             raftPartition != null ? raftPartition::term : () -> term,
             targetRole,
-            context.getUploadProgress(),
+            progress,
             context.getMessagingService(),
             UploadProgressDistributionService.distributionIntervalFor(logUploadInterval));
     return context

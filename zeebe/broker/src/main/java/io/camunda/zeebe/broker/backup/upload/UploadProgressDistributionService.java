@@ -10,6 +10,7 @@ package io.camunda.zeebe.broker.backup.upload;
 import io.atomix.raft.RaftServer.Role;
 import io.camunda.cluster.PartitionId;
 import io.camunda.zeebe.backup.upload.UploadProgress;
+import io.camunda.zeebe.broker.system.configuration.backup.BackupCfg;
 import io.camunda.zeebe.broker.system.partitions.PartitionMessagingService;
 import io.camunda.zeebe.scheduler.Actor;
 import io.camunda.zeebe.scheduler.ScheduledTimer;
@@ -28,10 +29,11 @@ import org.slf4j.LoggerFactory;
  * follower replicas over {@link PartitionMessagingService}.
  *
  * <p>On {@link Role#LEADER}, exposes {@link #broadcastCurrent()} and periodically re-broadcasts the
- * persisted progress so restarted or catching-up followers converge even when no new log entries
- * are arriving. On non-leader roles ({@link Role#FOLLOWER} / {@link Role#CANDIDATE}), subscribes to
- * the tenant- and partition-scoped subject, ignores broadcasts from stale Raft terms, and applies
- * received progress via {@link UploadProgress#applyReplicated} on its own I/O-bound actor thread.
+ * verified progress so restarted or catching-up followers converge even when no new log entries are
+ * arriving. On non-leader roles ({@link Role#FOLLOWER} / {@link Role#CANDIDATE}), subscribes to the
+ * destination-, tenant- and partition-scoped subject, ignores broadcasts from stale Raft terms, and
+ * applies received progress via {@link UploadProgress#applyReplicated} on its own I/O-bound actor
+ * thread.
  */
 public final class UploadProgressDistributionService extends Actor
     implements UploadProgressBroadcaster {
@@ -58,6 +60,7 @@ public final class UploadProgressDistributionService extends Actor
   private boolean subscribed;
 
   public UploadProgressDistributionService(
+      final BackupCfg backupCfg,
       final PartitionId partitionId,
       final long term,
       final LongSupplier currentTermSupplier,
@@ -78,7 +81,7 @@ public final class UploadProgressDistributionService extends Actor
           "Expected positive distributionInterval, got " + distributionInterval);
     }
     this.partitionId = partitionId;
-    subject = subjectFor(partitionId);
+    subject = subjectFor(partitionId, backupCfg);
     this.term = term;
     this.currentTermSupplier = Objects.requireNonNull(currentTermSupplier, "currentTermSupplier");
     this.role = role;
@@ -89,12 +92,14 @@ public final class UploadProgressDistributionService extends Actor
   }
 
   /**
-   * Returns the physical-tenant- and partition-scoped messaging subject so partitions with the same
-   * numeric ID across different physical tenants never collide.
+   * Scope broadcasts to the destination as well as tenant and partition: during a rolling restart
+   * the leader may still be uploading to the previous bucket.
    */
-  public static String subjectFor(final PartitionId partitionId) {
+  public static String subjectFor(final PartitionId partitionId, final BackupCfg backupCfg) {
     Objects.requireNonNull(partitionId, "partitionId");
-    return SUBJECT_FORMAT.formatted(partitionId.group(), partitionId.number());
+    return SUBJECT_FORMAT.formatted(partitionId.group(), partitionId.number())
+        + "-"
+        + backupCfg.destinationId();
   }
 
   /**
@@ -147,7 +152,7 @@ public final class UploadProgressDistributionService extends Actor
   private void sendCurrent() {
     final long clearedAtPosition = uploadProgress.clearedAtPosition();
     uploadProgress
-        .current()
+        .verified()
         .ifPresent(
             progress ->
                 messagingService.broadcast(
@@ -166,7 +171,13 @@ public final class UploadProgressDistributionService extends Actor
       return;
     }
     final var message = decoded.get();
-    highestSeenTerm = Math.max(highestSeenTerm, currentTermSupplier.getAsLong());
+    // A follower can observe a new leader without a role transition.
+    final long observedTerm = Math.max(message.term(), currentTermSupplier.getAsLong());
+    if (observedTerm > highestSeenTerm) {
+      final var liveTerm = currentTermSupplier;
+      uploadProgress.beginTerm(() -> liveTerm.getAsLong() <= observedTerm);
+      highestSeenTerm = observedTerm;
+    }
     if (message.term() < highestSeenTerm) {
       LOG.debug(
           "Ignoring stale-term upload progress broadcast on partition {} (msgTerm={} < currentTerm={})",
@@ -175,7 +186,6 @@ public final class UploadProgressDistributionService extends Actor
           highestSeenTerm);
       return;
     }
-    highestSeenTerm = message.term();
     try {
       uploadProgress.applyReplicated(message.progress(), message.clearedAtPosition());
     } catch (final UncheckedIOException e) {

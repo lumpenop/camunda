@@ -34,6 +34,22 @@ import org.springframework.util.unit.DataSize;
 final class BackupStoreCfgTest {
 
   @Test
+  void shouldScopeAzureProgressToAccountButNotCredentials() {
+    // given
+    final var backup = new BackupCfg();
+    backup.setStore(BackupStoreType.AZURE);
+    final var azure = backup.getAzure();
+    azure.setConnectionString("AccountName=first;AccountKey=old");
+    final var destination = backup.destinationId();
+
+    // when / then
+    azure.setConnectionString("AccountKey=new;AccountName=first");
+    assertThat(backup.destinationId()).isEqualTo(destination);
+    azure.setConnectionString("AccountKey=new;AccountName=second");
+    assertThat(backup.destinationId()).isNotEqualTo(destination);
+  }
+
+  @Test
   void canConfigureBackupStore() {
     // given
     final var env = Map.of("zeebe.broker.data.backup.store", "gcs");

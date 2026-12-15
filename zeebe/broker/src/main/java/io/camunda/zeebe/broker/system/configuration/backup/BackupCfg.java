@@ -7,6 +7,7 @@
  */
 package io.camunda.zeebe.broker.system.configuration.backup;
 
+import com.google.common.hash.Hashing;
 import io.camunda.zeebe.backup.api.BackupStore;
 import io.camunda.zeebe.backup.azure.AzureBackupStore;
 import io.camunda.zeebe.backup.common.BackupReadRateLimiter;
@@ -19,9 +20,12 @@ import io.camunda.zeebe.broker.system.configuration.BrokerCfg;
 import io.camunda.zeebe.broker.system.configuration.ConfigurationEntry;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.EnumSet;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.stream.Collectors;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.springframework.util.unit.DataSize;
@@ -80,6 +84,60 @@ public class BackupCfg implements ConfigurationEntry {
 
   public void setFilesystem(final FilesystemBackupStoreConfig filesystem) {
     this.filesystem = filesystem;
+  }
+
+  /** Scope progress broadcasts to the destination, not credentials or transfer settings. */
+  public String destinationId() {
+    final @Nullable String[] location =
+        switch (store) {
+          case S3 ->
+              new String[] {s3.getEndpoint(), s3.getRegion(), s3.getBucketName(), s3.getBasePath()};
+          case GCS -> new String[] {gcs.getHost(), gcs.getBucketName(), gcs.getBasePath()};
+          case AZURE ->
+              new String[] {
+                azure.getEndpoint(), azure.getAccountName(), azureLocation(), azure.getBasePath()
+              };
+          case FILESYSTEM -> new String[] {filesystem.getBasePath()};
+          case NONE -> new String[0];
+        };
+    final var digest = Hashing.sha256().newHasher();
+    for (final var part : location) {
+      if (part == null) {
+        digest.putInt(-1);
+      } else {
+        digest.putInt(part.length()).putUnencodedChars(part);
+      }
+    }
+    return store.name() + "-" + digest.hash();
+  }
+
+  private @Nullable String azureLocation() {
+    final var connection = azure.getConnectionString();
+    if (connection == null) {
+      return null;
+    }
+    return Arrays.stream(connection.split(";"))
+        .map(String::strip)
+        .filter(BackupCfg::isAzureLocationSetting)
+        .sorted()
+        .collect(Collectors.joining(";"));
+  }
+
+  private static boolean isAzureLocationSetting(final String setting) {
+    final int separator = setting.indexOf('=');
+    if (separator < 0) {
+      return false;
+    }
+    return switch (setting.substring(0, separator).strip().toLowerCase(Locale.ROOT)) {
+      case "accountname",
+          "blobendpoint",
+          "defaultendpointsprotocol",
+          "endpointsuffix",
+          "usedevelopmentstorage",
+          "developmentstorageproxyuri" ->
+          true;
+      default -> false;
+    };
   }
 
   public BackupStoreType getStore() {

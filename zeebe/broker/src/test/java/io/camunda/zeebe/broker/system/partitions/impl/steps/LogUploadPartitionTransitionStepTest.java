@@ -29,6 +29,9 @@ import io.atomix.raft.storage.serializer.ApplicationEntryEncoder;
 import io.atomix.raft.storage.serializer.EntryType;
 import io.atomix.raft.storage.serializer.MessageHeaderEncoder;
 import io.atomix.raft.storage.serializer.RaftLogEntryEncoder;
+import io.camunda.zeebe.backup.api.BackupDescriptor;
+import io.camunda.zeebe.backup.api.BackupStatus;
+import io.camunda.zeebe.backup.api.BackupStatusCode;
 import io.camunda.zeebe.backup.api.BackupStore;
 import io.camunda.zeebe.backup.api.ObjectStore;
 import io.camunda.zeebe.backup.api.ObjectStoreLayer;
@@ -184,18 +187,31 @@ final class LogUploadPartitionTransitionStepTest {
       @SuppressWarnings("unchecked")
       final ZeebeDb<ZbColumnFamilies> countingDb = mock(ZeebeDb.class, delegatesTo(zeebeDb));
       final var checkpointState = new DbCheckpointState(zeebeDb, zeebeDb.createContext());
+      final var store = mock(BackupStore.class);
+      final var status = mock(BackupStatus.class);
+      final var descriptor = mock(BackupDescriptor.class);
+      when(status.statusCode()).thenReturn(BackupStatusCode.COMPLETED);
+      when(status.descriptor()).thenReturn(Optional.of(descriptor));
+      when(descriptor.checkpointPosition()).thenReturn(240L);
+      when(store.list(any())).thenReturn(CompletableFuture.completedFuture(List.of(status)));
       final var latestBackupPosition =
-          new LogUploadPartitionTransitionStep.LatestBackupPosition(countingDb);
+          new LogUploadPartitionTransitionStep.LatestBackupPosition(countingDb, store, 1);
 
       // when / then - every read sees the latest backup
       assertThat(latestBackupPosition.getAsLong()).isEqualTo(CheckpointState.NO_CHECKPOINT);
       checkpointState.setLatestBackupInfo(1L, 120L, 1_000L, CheckpointType.SCHEDULED_BACKUP, 1L);
-      assertThat(latestBackupPosition.getAsLong()).isEqualTo(120L);
+      // The retained checkpoint belongs to the previous store.
+      assertThat(latestBackupPosition.getAsLong()).isNegative();
+      assertThat(latestBackupPosition.getAsLong()).isNegative();
+      final var restarted =
+          new LogUploadPartitionTransitionStep.LatestBackupPosition(zeebeDb, store, 1);
+      assertThat(restarted.getAsLong()).isNegative();
       checkpointState.setLatestBackupInfo(2L, 240L, 2_000L, CheckpointType.SCHEDULED_BACKUP, 2L);
       assertThat(latestBackupPosition.getAsLong()).isEqualTo(240L);
 
       // then - without creating a transaction context, with its native resources, per read
       verify(countingDb, times(1)).createContext();
+      verify(store, times(3)).list(any());
     }
   }
 
@@ -588,7 +604,7 @@ final class LogUploadPartitionTransitionStepTest {
     final var result = uploader.uploadUpTo(52L);
 
     // then - uploads start at the journal head as a new range instead of failing on a gap
-    assertThat(initialStart).isEqualTo(new InitialUploadStart(50L, 49L));
+    assertThat(initialStart).isEqualTo(new InitialUploadStart(50L, 49L, 100L));
     assertThat(result).isInstanceOf(LogUploader.UploadResult.Uploaded.class);
     assertThat(progress.current().orElseThrow().index()).isEqualTo(52L);
     assertThat(progress.current().orElseThrow().contiguous()).isFalse();
@@ -636,7 +652,7 @@ final class LogUploadPartitionTransitionStepTest {
     final var result = failoverUploader.uploadUpTo(52L);
 
     // then
-    assertThat(result).isEqualTo(new LogUploader.UploadResult.UpToDate(52L));
+    assertThat(result).isEqualTo(new LogUploader.UploadResult.UpToDate(52L, 100L));
   }
 
   @Test
@@ -649,7 +665,7 @@ final class LogUploadPartitionTransitionStepTest {
         InitialUploadStartIndex.resolve(100L, 12L, () -> new StubJournalReader(records));
 
     // then
-    assertThat(initialStart).isEqualTo(InitialUploadStart.of(11L));
+    assertThat(initialStart).isEqualTo(new InitialUploadStart(11L, 11L, 100L));
   }
 
   @Test
@@ -662,7 +678,7 @@ final class LogUploadPartitionTransitionStepTest {
         InitialUploadStartIndex.resolve(1_200L, 50L, () -> new StubJournalReader(records));
 
     // then
-    assertThat(initialStart).isEqualTo(new InitialUploadStart(51L, 120L));
+    assertThat(initialStart).isEqualTo(new InitialUploadStart(51L, 120L, 1_200L));
   }
 
   @Test
@@ -675,7 +691,7 @@ final class LogUploadPartitionTransitionStepTest {
         InitialUploadStartIndex.resolve(1_200L, 0L, () -> new StubJournalReader(records));
 
     // then
-    assertThat(initialStart).isEqualTo(new InitialUploadStart(1L, 120L));
+    assertThat(initialStart).isEqualTo(new InitialUploadStart(1L, 120L, 1_200L));
   }
 
   @Test
@@ -688,7 +704,7 @@ final class LogUploadPartitionTransitionStepTest {
         InitialUploadStartIndex.resolve(300L, 50L, () -> new StubJournalReader(records));
 
     // then - the pre-head checkpoint index tells the uploader the backup was compacted
-    assertThat(initialStart).isEqualTo(new InitialUploadStart(51L, 50L));
+    assertThat(initialStart).isEqualTo(new InitialUploadStart(51L, 50L, 300L));
   }
 
   @Test
@@ -701,7 +717,7 @@ final class LogUploadPartitionTransitionStepTest {
         InitialUploadStartIndex.resolve(300L, 100L, () -> new StubJournalReader(records));
 
     // then - uploads start at the first retained entry instead of skipping 51..100
-    assertThat(initialStart).isEqualTo(new InitialUploadStart(51L, 50L));
+    assertThat(initialStart).isEqualTo(new InitialUploadStart(51L, 50L, 300L));
   }
 
   @Test
@@ -714,7 +730,7 @@ final class LogUploadPartitionTransitionStepTest {
         InitialUploadStartIndex.resolve(300L, 50L, () -> new StubJournalReader(records));
 
     // then
-    assertThat(initialStart).isEqualTo(InitialUploadStart.of(30L));
+    assertThat(initialStart).isEqualTo(new InitialUploadStart(30L, 30L, 300L));
   }
 
   @Test
@@ -727,7 +743,7 @@ final class LogUploadPartitionTransitionStepTest {
         InitialUploadStartIndex.resolve(1_400L, 50L, () -> new StubJournalReader(records));
 
     // then - no false gap before the head
-    assertThat(initialStart).isEqualTo(new InitialUploadStart(131L, 140L));
+    assertThat(initialStart).isEqualTo(new InitialUploadStart(131L, 140L, 1_400L));
   }
 
   /**
@@ -789,7 +805,7 @@ final class LogUploadPartitionTransitionStepTest {
     assertThatThrownBy(initialStart::get)
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("checkpoint state unavailable");
-    assertThat(initialStart.get()).isEqualTo(InitialUploadStart.of(11L));
+    assertThat(initialStart.get()).isEqualTo(new InitialUploadStart(11L, 11L, 100L));
   }
 
   @Test
@@ -812,7 +828,7 @@ final class LogUploadPartitionTransitionStepTest {
     assertThatThrownBy(initialStart::get)
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("snapshot store unavailable");
-    assertThat(initialStart.get()).isEqualTo(new InitialUploadStart(51L, 120L));
+    assertThat(initialStart.get()).isEqualTo(new InitialUploadStart(51L, 120L, 1_200L));
   }
 
   @Test
@@ -842,8 +858,8 @@ final class LogUploadPartitionTransitionStepTest {
     final var second = initialStart.get();
 
     // then - the second upload tick reuses the first resolution of the same backup position
-    assertThat(first).isEqualTo(InitialUploadStart.of(11L));
-    assertThat(second).isEqualTo(InitialUploadStart.of(11L));
+    assertThat(first).isEqualTo(new InitialUploadStart(11L, 11L, 100L));
+    assertThat(second).isEqualTo(new InitialUploadStart(11L, 11L, 100L));
     assertThat(backupPositionReads).hasValue(2);
     assertThat(snapshotReads).hasValue(1);
     assertThat(openedReaders).hasValue(1);
@@ -858,13 +874,13 @@ final class LogUploadPartitionTransitionStepTest {
     final var initialStart =
         new InitialUploadStartIndex(
             backupPosition::get, () -> 0L, () -> new StubJournalReader(records));
-    assertThat(initialStart.get()).isEqualTo(new InitialUploadStart(50L, 49L));
+    assertThat(initialStart.get()).isEqualTo(new InitialUploadStart(50L, 49L, 100L));
 
     // when - a newer backup is confirmed at position 510, retained at index 52
     backupPosition.set(510L);
 
     // then - its retained checkpoint can supersede the gap
-    assertThat(initialStart.get()).isEqualTo(new InitialUploadStart(50L, 52L));
+    assertThat(initialStart.get()).isEqualTo(new InitialUploadStart(50L, 52L, 510L));
   }
 
   private static PersistedSnapshotStore registeringSnapshotStore() {
