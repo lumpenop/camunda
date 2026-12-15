@@ -190,9 +190,9 @@ final class PhysicalTenantPartitionManagerIT {
                   }
                 });
 
-        assertThat(meterRegistry.get("camunda.cpu.budget.broker.allocated").gauge().value())
+        assertThat(meterRegistry.get(BrokerCpuMetricsDoc.ALLOCATED.getName()).gauge().value())
             .isEqualTo(2.01);
-        assertThat(meterRegistry.get("camunda.cpu.budget.broker.overcommitted").gauge().value())
+        assertThat(meterRegistry.get(BrokerCpuMetricsDoc.OVERCOMMITTED.getName()).gauge().value())
             .isOne();
 
         final var childGroup = new CompletableFuture<ThreadGroup>();
