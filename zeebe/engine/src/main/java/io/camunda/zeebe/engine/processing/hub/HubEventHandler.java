@@ -15,8 +15,8 @@ import org.jspecify.annotations.NullMarked;
 
 /**
  * Handles the Hub events of one type: turns each event into engine commands and finds out how the
- * engine ended it. How it does that, and which state it reads, is up to the handler. The Hub feed
- * reader takes the events from the feed and answers them with the reports of the handler.
+ * engine ended it. How it does that, and which state it reads, is up to the handler. The {@link
+ * HubFeedReader} takes the events from the feed and answers them with the reports of the handler.
  *
  * <p>After a restart or a leader change, the feed continues after the last Hub event that the
  * engine finished in the {@link io.camunda.zeebe.engine.state.immutable.HubEventState}. An event
