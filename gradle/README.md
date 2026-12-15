@@ -24,10 +24,11 @@ Run all commands below from the repository root.
 ./gradlew :camunda-search-client:test
 
 # Run integration tests (the Failsafe equivalent)
-./gradlew :camunda-search-client:it
+./gradlew :zeebe-atomix-cluster:it
 ```
 
-Only modules with tests selected by Maven Failsafe expose `it`. When adding a module's first
+Modules without integration tests have a no-op `it` task so CI can reuse the same module lists
+for unit and integration tests. When adding a module's first
 integration test, apply `id("buildlogic.integration-test-conventions")` in its `plugins` block.
 The convention keeps `IT*`, `*IT`, and `*ITCase` classes out of `test`, runs them in `it` from the
 same test source set, and adds `it` to `check`. Dedicated QA suites use
@@ -40,8 +41,8 @@ Target a test with Gradle's native filter on either task:
 ```bash
 ./gradlew :camunda-search-client:test \
   --tests 'io.camunda.search.client.SomeTest'
-./gradlew :camunda-search-client:it \
-  --tests 'io.camunda.search.client.SomeIT'
+./gradlew :zeebe-atomix-cluster:it \
+  --tests 'io.atomix.raft.zeebe.ZeebeIT'
 ```
 
 `-Pquickly` is a fast development option. It omits Optimize projects from the Gradle project graph
