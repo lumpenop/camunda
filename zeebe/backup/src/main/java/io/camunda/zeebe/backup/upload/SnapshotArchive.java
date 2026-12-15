@@ -15,6 +15,7 @@ import io.camunda.zeebe.backup.segment.SnapshotManifest.FileEntry;
 import io.camunda.zeebe.snapshots.PersistedSnapshot;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -32,6 +33,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Archives each snapshot under its ID. The manifest is the commit marker: write it last, delete it
@@ -40,6 +43,7 @@ import org.jspecify.annotations.Nullable;
  */
 public final class SnapshotArchive {
 
+  private static final Logger LOG = LoggerFactory.getLogger(SnapshotArchive.class);
   private static final String MANIFEST_SUFFIX = "/manifest.json";
   private static final String MANIFEST_FILE_NAME = "manifest.json";
   private static final int LIST_PAGE_SIZE = 1_000;
@@ -94,7 +98,52 @@ public final class SnapshotArchive {
             .orElseGet(() -> upload(logId, snapshot, historyId));
     // A previous uploader may have stopped after writing the manifest but before replication.
     objectStore.awaitReplication(objectKeys(logId, result.manifest()));
+    // Repair a missed hint on retry, but never promote an existing snapshot from another history.
+    if (result.manifest().historyId().equals(historyId)) {
+      updateHint(logId, result.manifest());
+    }
     return result;
+  }
+
+  // A sibling of snapshots/, never a snapshot directory or a replication dependency.
+  private static String hintKey(final LogId logId) {
+    final String prefix = logId.snapshotsPrefix();
+    return prefix.substring(0, prefix.length() - 1) + ".latest";
+  }
+
+  private void updateHint(final LogId logId, final SnapshotManifest manifest) {
+    try {
+      if (readHint(logId)
+          .filter(current -> current.historyId().equals(manifest.historyId()))
+          .filter(current -> MANIFEST_ORDER.compare(current, manifest) >= 0)
+          .isPresent()) {
+        return;
+      }
+      objectStore.put(hintKey(logId), manifest.snapshotId().getBytes(StandardCharsets.UTF_8));
+    } catch (final RuntimeException e) {
+      LOG.debug("Cannot update snapshot hint for {}", logId, e);
+    }
+  }
+
+  /**
+   * Reads a recent snapshot's own commit marker in two GETs. Racing writers can leave an older ID
+   * here; callers must check eligibility and coverage. Use {@link #newestComplete} when the exact
+   * newest snapshot matters.
+   */
+  public Optional<SnapshotManifest> hintedSnapshot(final LogId logId) {
+    try {
+      return readHint(logId);
+    } catch (final RuntimeException e) {
+      LOG.debug("Cannot read snapshot hint for {}", logId, e);
+      return Optional.empty();
+    }
+  }
+
+  private Optional<SnapshotManifest> readHint(final LogId logId) {
+    return objectStore
+        .get(hintKey(logId))
+        .map(bytes -> new String(bytes, StandardCharsets.UTF_8))
+        .flatMap(id -> getManifest(logId, id).filter(manifest -> id.equals(manifest.snapshotId())));
   }
 
   private UploadResult upload(
