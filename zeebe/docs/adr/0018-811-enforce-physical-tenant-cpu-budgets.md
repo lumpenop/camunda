@@ -67,6 +67,8 @@ On the leader, the command API rejects new commands with `RESOURCE_EXHAUSTED` be
 the log writer. This is tenant-local and independent of the partition request limiter. The
 limiter still rejects when its own partition has too many unprocessed commands in flight.
 
+See [Monitor CPU capacity on a Zeebe broker](../broker-cpu-capacity.md) for the broker gauges and an overcommit alert rule.
+
 ## Alternatives
 
 - **Separate control and processing queues per worker.** Workers poll the control queues first
