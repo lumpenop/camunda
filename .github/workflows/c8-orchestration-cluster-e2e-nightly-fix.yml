@@ -400,18 +400,6 @@ jobs:
           path: ${{ runner.temp }}/inputs
           retention-days: 3
 
-      - name: Observe build status
-        if: always()
-        continue-on-error: true
-        uses: ./.github/actions/observe-build-status
-        with:
-          job_name: "c8-orchestration-cluster-e2e-nightly-fix/prepare"
-          build_status: ${{ job.status }}
-          secret_vault_address: ${{ secrets.VAULT_ADDR }}
-          secret_vault_jwtRole: ${{ secrets.VAULT_JWT_ROLE }}
-          secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
-          secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
-
   agent-secrets:
     name: Agent secrets
     needs: [prepare]
@@ -629,18 +617,6 @@ jobs:
           path: ${{ runner.temp }}/verify/verify.json
           retention-days: 14
           if-no-files-found: ignore
-
-      - name: Observe build status
-        if: always()
-        continue-on-error: true
-        uses: ./.github/actions/observe-build-status
-        with:
-          job_name: "c8-orchestration-cluster-e2e-nightly-fix/verify"
-          build_status: ${{ job.status }}
-          secret_vault_address: ${{ secrets.VAULT_ADDR }}
-          secret_vault_jwtRole: ${{ secrets.VAULT_JWT_ROLE }}
-          secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
-          secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
 
   publish:
     name: Publish (${{ inputs.version }})
@@ -1796,6 +1772,32 @@ jobs:
             -H 'Content-Type: application/json; charset=utf-8' \
             -d "$payload" | jq '.' || true
 
+
+      # prepare and verify have no id-token (verify runs agent-written tests),
+      # and the observer logs in to Vault, so this job reports them.
+      - name: Observe build status of prepare
+        if: always() && needs.prepare.result != 'skipped'
+        continue-on-error: true
+        uses: ./.github/actions/observe-build-status
+        with:
+          job_name: "c8-orchestration-cluster-e2e-nightly-fix/prepare"
+          build_status: ${{ needs.prepare.result }}
+          secret_vault_address: ${{ secrets.VAULT_ADDR }}
+          secret_vault_jwtRole: ${{ secrets.VAULT_JWT_ROLE }}
+          secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
+          secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+
+      - name: Observe build status of verify
+        if: always() && needs.verify.result != 'skipped'
+        continue-on-error: true
+        uses: ./.github/actions/observe-build-status
+        with:
+          job_name: "c8-orchestration-cluster-e2e-nightly-fix/verify"
+          build_status: ${{ needs.verify.result }}
+          secret_vault_address: ${{ secrets.VAULT_ADDR }}
+          secret_vault_jwtRole: ${{ secrets.VAULT_JWT_ROLE }}
+          secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
+          secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
 
       - name: Observe build status
         if: always()
