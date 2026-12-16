@@ -344,7 +344,7 @@ jobs:
           ..., agent-ro git log ...) and type-check and lint with agent-lint. A denied tool
           call is final, not something to work around.
 
-          Stop by $(date -u -d "@${deadline}" +%H:%M) UTC. When done, write ${OUT}/unskip-meta.json
+          Stop by $(date -u -d "@${deadline}" +%H:%M) UTC (read the clock with "date -u +%H:%M"). When done, write ${OUT}/unskip-meta.json
           and stop.
           EOF
           )
@@ -356,7 +356,7 @@ jobs:
             "Read(/${WS_DIR}/**)" "Read(/${OUT}/**)" "Read(//home/agent/run/**)"
             "Write(/${OUT}/unskip-meta.json)" "Edit(/${OUT}/unskip-meta.json)"
             "Bash(unskip-run-tests)" "Bash(agent-ro:*)" "Bash(agent-lint:*)"
-            "Bash(date:*)" "Bash(cd:*)"
+            "Bash(date)" "Bash(date -u)" "Bash(date +%s)" "Bash(date -u +%H:%M)" "Bash(cd:*)"
           )
           # json-body-assertions/ is generated and its generator fetches the API
           # spec, so the agent neither edits nor regenerates it.

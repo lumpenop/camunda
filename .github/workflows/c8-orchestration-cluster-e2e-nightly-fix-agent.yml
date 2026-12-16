@@ -349,7 +349,7 @@ jobs:
           agent-git add ..., agent-git commit -m ...), and type-check and lint with agent-lint, as the manual describes. A
           denied tool call is final, not something to work around.
 
-          Your deadline is unix epoch ${deadline_epoch}. Checkpoint /tmp/fix-meta.json as you go.
+          Your deadline is unix epoch ${deadline_epoch} (read the clock with "date +%s"). Checkpoint /tmp/fix-meta.json as you go.
           When done, or if no fix is possible, write /tmp/fix-meta.json and stop.
           EOF
           )
@@ -367,7 +367,7 @@ jobs:
             "Read(//tmp/nightly-fix-agent-codeowners)"
             "Write(//tmp/fix-meta.json)" "Edit(//tmp/fix-meta.json)"
             "Bash(agent-ro:*)"
-            "Bash(agent-git:*)" "Bash(date:*)" "Bash(cd:*)"
+            "Bash(agent-git:*)" "Bash(date)" "Bash(date -u)" "Bash(date +%s)" "Bash(date -u +%H:%M)" "Bash(cd:*)"
           )
           # Git runs what its config names, and the agent's commits run as the
           # runner user, so .git/ stays out of reach even in workflow mode.
