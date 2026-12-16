@@ -152,24 +152,23 @@ publish_patch() {
     echo "before this change and ${after_failed} after it, in ${RUN_URL}"
   } > "$msg"
 
-  for attempt in 1 2; do
-    tip=$(git rev-parse HEAD)
-    if [ "$attempt" -eq 1 ] && [ -n "$start_sha" ] && [ "$tip" != "$start_sha" ]; then
-      echo "::warning::${BRANCH} moved from ${start_sha} to ${tip} since the agent started"
-    fi
-    if ! git apply --index "$patch"; then
-      echo "the change does not apply to the tip of ${BRANCH}" > "$reason_file"
-      return 1
-    fi
-    git commit --quiet -F "$msg"
-    if git -c http.extraHeader="$GIT_PUSH_HEADER" push --quiet origin "HEAD:refs/heads/${BRANCH}"; then
-      return 0
-    fi
-    git -c http.extraHeader="$GIT_PUSH_HEADER" fetch --quiet --depth 1 origin "$BRANCH"
-    git reset --quiet --hard FETCH_HEAD
-  done
-  echo "the push to ${BRANCH} was rejected twice" > "$reason_file"
-  return 1
+  # The run measured the change on start_sha. On any other tip the combination
+  # is untested, so the change is kept as undelivered rather than pushed.
+  tip=$(git rev-parse HEAD)
+  if [ -z "$start_sha" ] || [ "$tip" != "$start_sha" ]; then
+    echo "${BRANCH} moved from ${start_sha:-an unrecorded commit} to ${tip} since the run; the change was not tested on it" > "$reason_file"
+    return 1
+  fi
+  if ! git apply --index "$patch"; then
+    echo "the change does not apply to the tip of ${BRANCH}" > "$reason_file"
+    return 1
+  fi
+  git commit --quiet -F "$msg"
+  # A plain push: it is rejected if the branch moved after the check above.
+  if ! git -c http.extraHeader="$GIT_PUSH_HEADER" push --quiet origin "HEAD:refs/heads/${BRANCH}"; then
+    echo "the push to ${BRANCH} was rejected; the branch moved since the run" > "$reason_file"
+    return 1
+  fi
 }
 
 # A change is pushed when the workflow's run shows it makes the scoped specs
