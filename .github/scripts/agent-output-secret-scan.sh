@@ -4,7 +4,12 @@
 # (patch, summary, review replies) is published to this public repository by a
 # later job, so that job scans it first.
 #
-#   agent-output-secret-scan.sh <file>...
+#   [SECRET_VALUE_VARS="NAME ..."] agent-output-secret-scan.sh <file>...
+#
+# SECRET_VALUE_VARS names environment variables holding the job's own secrets.
+# Their exact values are searched for too, as written, base64 (at each of the
+# three byte offsets), base64url and hex, so a key reshaped to dodge the
+# patterns below is still caught.
 #
 # Exit 0: clean. Exit 1: a match (the file and pattern name are printed, never
 # the match itself). Missing files are skipped.
@@ -20,12 +25,49 @@ declare -A patterns=(
   [gcp-key]='AIza[0-9A-Za-z_-]{35}'
 )
 
+# One fixed-string file per secret variable, removed on exit.
+value_dir=$(mktemp -d)
+trap 'rm -rf "$value_dir"' EXIT
+chmod 700 "$value_dir"
+declare -a value_names=()
+for var in ${SECRET_VALUE_VARS:-}; do
+  value="${!var:-}"
+  # Short values would match ordinary text.
+  [ "${#value}" -ge 8 ] || continue
+  out="${value_dir}/${var}"
+  {
+    printf '%s\n' "$value"
+    printf '%s' "$value" | od -An -v -tx1 | tr -d ' \n'
+    printf '\n'
+    printf '%s' "$value" | od -An -v -tx1 | tr -d ' \n' | tr 'a-f' 'A-F'
+    printf '\n'
+    # The first and last base64 characters depend on the bytes around the
+    # value, so each encoding is trimmed to the characters the value fixes.
+    for pad in '' 'x' 'xx'; do
+      b64=$(printf '%s%s' "$pad" "$value" | base64 -w0 | tr -d '=')
+      skip=$(( ${#pad} == 0 ? 0 : ${#pad} + 1 ))
+      core="${b64:$skip}"
+      core="${core:0:$(( ${#core} - 2 ))}"
+      [ "${#core}" -ge 8 ] || continue
+      printf '%s\n' "$core"
+      printf '%s\n' "$core" | tr '+/' '-_'
+    done
+  } > "$out"
+  value_names+=("$var")
+done
+
 found=0
 for file in "$@"; do
   [[ -f "$file" ]] || continue
   for name in "${!patterns[@]}"; do
-    if grep -qE -- "${patterns[$name]}" "$file"; then
+    if grep -qaE -- "${patterns[$name]}" "$file"; then
       echo "::error::${file} contains something that looks like a ${name}; not publishing it."
+      found=1
+    fi
+  done
+  for var in "${value_names[@]}"; do
+    if grep -qaF -f "${value_dir}/${var}" -- "$file"; then
+      echo "::error::${file} contains the value of ${var}, possibly encoded; not publishing it."
       found=1
     fi
   done

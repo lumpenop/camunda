@@ -306,6 +306,13 @@ jobs:
           npm install -g @anthropic-ai/claude-code@2.1.156
           claude --version
 
+      # Fails the job if it can reach a credential the agent must not have
+      # (OIDC, a token in the environment or git config) or if the sandbox is
+      # open. Runs with no secret in its environment.
+      - name: Check the agent's credential boundary
+        if: ${{ steps.need.outputs.agent == 'true' }}
+        run: bash .github/scripts/oc-agent-boundary-check.sh
+
       # From here on the job holds the model key, so nothing below runs code
       # from the branch or the agent as the runner user.
       - name: Unwrap the agent's secrets
@@ -492,6 +499,10 @@ jobs:
       - name: Scan the agent output for credentials
         id: scan
         if: always()
+        env:
+          # The scan also looks for this exact key, however it is encoded.
+          SECRET_VALUE_VARS: ANTHROPIC_API_KEY
+          ANTHROPIC_API_KEY: ${{ steps.unwrap.outputs.secrets && fromJSON(steps.unwrap.outputs.secrets).ANTHROPIC_API_KEY || '' }}
         run: |
           set -euo pipefail
           mapfile -t files < <(find "$RUNNER_TEMP/agent-output" -type f)

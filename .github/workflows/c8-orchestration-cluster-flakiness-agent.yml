@@ -261,6 +261,12 @@ jobs:
           WS_DIR: ${{ steps.ws.outputs.dir }}
         run: bash .github/scripts/oc-agent-sandbox-setup.sh "${WS_DIR}/${SUITE_PATH}"
 
+      # Fails the job if it can reach a credential the agent must not have
+      # (OIDC, a token in the environment or git config) or if the sandbox is
+      # open. Runs with no secret in its environment.
+      - name: Check the agent's credential boundary
+        run: bash .github/scripts/oc-agent-boundary-check.sh
+
       - name: Run Claude Code fix agent
         env:
           ANTHROPIC_API_KEY: ${{ fromJSON(steps.unwrap.outputs.secrets).ANTHROPIC_API_KEY }}
@@ -397,6 +403,12 @@ jobs:
       - name: Scan the agent output for credentials
         id: scan
         if: always()
+        env:
+          # The scan also looks for these exact values, however they are encoded
+          # (the tokens other than the key are already revoked).
+          SECRET_VALUE_VARS: ANTHROPIC_API_KEY WORKSPACE_CLI_TOKEN
+          ANTHROPIC_API_KEY: ${{ steps.unwrap.outputs.secrets && fromJSON(steps.unwrap.outputs.secrets).ANTHROPIC_API_KEY || '' }}
+          WORKSPACE_CLI_TOKEN: ${{ steps.unwrap.outputs.secrets && fromJSON(steps.unwrap.outputs.secrets).WORKSPACE_CLI_TOKEN || '' }}
         run: |
           set -euo pipefail
           mapfile -t files < <(find /tmp/agent-artifact -type f 2>/dev/null)
