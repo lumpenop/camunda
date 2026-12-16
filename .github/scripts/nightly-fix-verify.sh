@@ -211,8 +211,13 @@ for id in "${!checked[@]}"; do
   if [ -n "${failed_after[$id]:-}" ] && [ -z "${reproduced_any[$id]:-}" ] \
      && [[ "${failed_after[$id]}" == environment* ]]; then
     record "$id" skipped "${failed_after[$id]}"
-  elif [ -n "${failed_after[$id]:-}" ]; then
+  elif [ -n "${failed_after[$id]:-}" ] && [ -n "${reproduced_any[$id]:-}" ]; then
     record "$id" unverified "still red with the change: ${failed_after[$id]}"
+  elif [ -n "${failed_after[$id]:-}" ] && [ -n "${missing_base[$id]:-}" ]; then
+    record "$id" unverified "red with the change, and the base could not show whether it was red before (did not run: ${missing_base[$id]}): ${failed_after[$id]}"
+  elif [ -n "${failed_after[$id]:-}" ]; then
+    # Nothing failed before the change, so the red run is the change's own.
+    record "$id" not-reproduced "every test of the change passed on the unmodified base, and the change turns it red: ${failed_after[$id]}"
   elif [ -n "${missing_base[$id]:-}" ]; then
     # One environment reproducing does not cover a test another one never ran.
     record "$id" skipped "did not run on the unmodified base: ${missing_base[$id]}"
