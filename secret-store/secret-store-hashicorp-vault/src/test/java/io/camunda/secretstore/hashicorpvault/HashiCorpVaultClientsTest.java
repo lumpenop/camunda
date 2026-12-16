@@ -10,8 +10,6 @@ package io.camunda.secretstore.hashicorpvault;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.camunda.secretstore.SecretStoreUnavailableException;
-import io.camunda.secretstore.hashicorpvault.HashiCorpVaultStoreConfig.AuthMethod;
 import io.github.jopenlibs.vault.VaultException;
 import java.io.IOException;
 import java.net.http.HttpTimeoutException;
@@ -62,14 +60,13 @@ final class HashiCorpVaultClientsTest {
   void shouldNotFallBackToTheHostsVaultAddr() {
     // given: the driver treats a blank address as unset, and would then read VAULT_ADDR
     assertThat(System.getenv()).containsKey("VAULT_ADDR");
-    try (final var clients = new HashiCorpVaultClients(config(""))) {
+    final var config = TestConfig.at("");
 
-      // when
-      assertThatThrownBy(() -> clients.create(null))
-          // then
-          .isInstanceOf(SecretStoreUnavailableException.class)
-          .hasRootCauseMessage("No address is set");
-    }
+    // when
+    assertThatThrownBy(config::build)
+        // then: a blank address never reaches the clients
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("address must be set");
   }
 
   @Test
@@ -330,7 +327,7 @@ final class HashiCorpVaultClientsTest {
   }
 
   private static HashiCorpVaultStoreConfig config(final String address) {
-    return HashiCorpVaultStoreConfig.of(address, AuthMethod.APPROLE);
+    return TestConfig.at(address).appRole("camunda", "/etc/camunda/vault/secret-id", null).build();
   }
 
   private static HashiCorpVaultStoreConfig withNamespace(
