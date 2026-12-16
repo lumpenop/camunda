@@ -383,7 +383,7 @@ jobs:
           git -C "$WS_DIR" diff --cached --binary "$START_SHA" > /tmp/flaky-fix.patch
           if [[ -s /tmp/flaky-fix.patch ]]; then
             echo "has_patch=true" >> "$GITHUB_OUTPUT"
-            git -C "$WS_DIR" diff --cached --stat "$START_SHA"
+            git -C "$WS_DIR" diff --cached --shortstat "$START_SHA"
           else
             echo "The agent made no change."
             echo "has_patch=false" >> "$GITHUB_OUTPUT"

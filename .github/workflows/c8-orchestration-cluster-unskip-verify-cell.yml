@@ -427,7 +427,8 @@ jobs:
           set -euo pipefail
           git -C "$WS_DIR" add -A
           git -C "$WS_DIR" diff --cached --binary "$START_SHA" > "$OUT/change.patch"
-          git -C "$WS_DIR" diff --cached --stat "$START_SHA"
+          # --shortstat: file names are the agent's, and this log is not scanned.
+          git -C "$WS_DIR" diff --cached --shortstat "$START_SHA"
           if [ -s "$OUT/change.patch" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
@@ -442,7 +443,12 @@ jobs:
         run: |
           set -uo pipefail
           status=0
-          unskip-run-tests || status=$?
+          # The tests now include agent-written code, and this log is public and
+          # comes before the credential scan: their output stays on the runner.
+          log="$RUNNER_TEMP/after-run.log"
+          install -m 600 /dev/null "$log"
+          unskip-run-tests > "$log" 2>&1 || status=$?
+          echo "Run on the change exited ${status}; its output is not published."
           mkdir -p "$OUT/after"
           cp /home/agent/run/json-report/results.json "$OUT/after/results.json" 2>/dev/null || true
           if [ "$status" -eq 0 ]; then
