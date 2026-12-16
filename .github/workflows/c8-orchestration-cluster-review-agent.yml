@@ -74,6 +74,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             qa/c8-orchestration-cluster-e2e-test-suite/AGENTS.md
+            .github/scripts
 
       - name: Checkout the PR branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,6 +115,16 @@ jobs:
             exit 1
           fi
 
+      # The checkout moves out of the runner's home, which the sandbox user
+      # cannot read; `pr` stays as a link for the steps below.
+      - name: Set up the agent sandbox
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/oc-agent
+          mv pr /srv/oc-agent/pr
+          ln -s /srv/oc-agent/pr pr
+          bash .github/scripts/oc-agent-sandbox-setup.sh "/srv/oc-agent/pr/${SUITE_PATH}"
+
       - name: Draft the answer to the Copilot review
         id: review_response
         continue-on-error: true
@@ -129,7 +140,7 @@ jobs:
           SUBJECT: ${{ inputs.subject }}
         run: |
           set -uo pipefail
-          ws_dir="${GITHUB_WORKSPACE}/pr"
+          ws_dir=/srv/oc-agent/pr
           suite_dir="${ws_dir}/${SUITE_PATH}"
 
           cp "${SUITE_PATH}"/AGENTS.md /tmp/review-agent-manual.md
@@ -169,11 +180,10 @@ jobs:
              elsewhere, or out of scope for this PR. Read the surrounding code before you decide --
              never apply a suggestion just because it was made, and never dismiss one unread.
           3. ACCEPTED: make the change in ${ws_dir} (already checked out on this PR's branch) and
-             keep the diff minimal. You can typecheck from ${suite_dir} with
-             \`npx --no-install tsc --noEmit\`; the publisher runs prettier and eslint. Your shell
-             runs nothing else but reading commands (jq, git diff / log / show / status, ls, head,
-             tail, wc); a denied call is final. Leave the change in the working tree -- do NOT
-             commit it. Only these paths may change:
+             keep the diff minimal. You can typecheck with \`agent-lint tsc\`; the publisher runs
+             prettier and eslint. Read files with the Read tool; your shell runs nothing else but
+             read-only commands through agent-ro (agent-ro jq ..., agent-ro git log ...); a denied
+             call is final. Leave the change in the working tree -- do NOT commit it. Only these paths may change:
              ${SUITE_PATH}/{tests,pages,utils,resources}/** and ${SUITE_PATH}/{fixtures,test-setup}.ts.
              A change anywhere else is rejected by the publisher and costs the whole round, so if a
              suggestion needs one, treat it as rule 5 instead.
@@ -214,25 +224,26 @@ jobs:
           # `shell: bash` means `bash -e`, which `set -uo pipefail` does not undo
           # -- so an unguarded failing pipeline here would end the step and skip
           # the export below, losing a round the agent may have completed.
-          # dontAsk denies every call the list does not name. No allowed tool reaches the
-          # network or runs code the agent wrote, so the model API is the only egress.
+          # dontAsk denies every call the list does not name. Reads stay in the workspace
+          # and the inputs, so the agent cannot read its own environment; read-only
+          # commands run as the sandbox user (oc-agent-sandbox-setup.sh).
           allowed=(
-            Read Glob Grep
+            "Read(/${ws_dir}/**)" "Read(//tmp/copilot-threads.json)"
+            "Read(//tmp/copilot-review-summary.md)" "Read(//tmp/review-agent-manual.md)"
+            "Read(//tmp/review-response.json)"
             "Edit(/${suite_dir}/tests/**)" "Edit(/${suite_dir}/pages/**)"
             "Edit(/${suite_dir}/utils/**)" "Edit(/${suite_dir}/resources/**)"
             "Edit(/${suite_dir}/fixtures.ts)" "Edit(/${suite_dir}/test-setup.ts)"
             "Write(/${suite_dir}/tests/**)" "Write(/${suite_dir}/pages/**)"
             "Write(/${suite_dir}/utils/**)" "Write(/${suite_dir}/resources/**)"
-            "Write(//tmp/review-response.json)"
-            "Bash(jq:*)"
-            "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" "Bash(git status:*)"
-            "Bash(ls:*)" "Bash(head:*)" "Bash(tail:*)" "Bash(wc:*)"
-            "Bash(npx --no-install tsc --noEmit:*)"
+            "Write(//tmp/review-response.json)" "Edit(//tmp/review-response.json)"
+            "Bash(agent-ro:*)" "Bash(agent-lint tsc)"
           )
           claude_rc=0
           # The transcript stays on this runner: job logs and artifacts are public.
+          install -m 600 /dev/null /tmp/claude-review-response.md
           claude -p "$prompt" \
-            --tools Read,Glob,Grep,Edit,Write,Bash \
+            --tools Read,Edit,Write,Bash \
             --permission-mode dontAsk \
             --strict-mcp-config \
             --allowedTools "${allowed[@]}" \
@@ -258,8 +269,20 @@ jobs:
           cp /tmp/review-response.json "$out/response.json" 2>/dev/null || echo '{}' > "$out/response.json"
           echo "patch bytes: $(wc -c < "$out/review.patch")"
 
-      - name: Upload the round
+      # The artifact is public, so a credential in it must stop the upload here,
+      # not only the publish job.
+      - name: Scan the round for credentials
+        id: scan
         if: always()
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find "$RUNNER_TEMP/round" -type f)
+          if [ "${#files[@]}" -gt 0 ]; then
+            bash .github/scripts/agent-output-secret-scan.sh "${files[@]}"
+          fi
+
+      - name: Upload the round
+        if: always() && steps.scan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: review-round

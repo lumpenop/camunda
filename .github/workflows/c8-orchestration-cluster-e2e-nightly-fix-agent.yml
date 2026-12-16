@@ -381,7 +381,7 @@ jobs:
 
           cd "$WS_DIR"
           # The transcript stays on this runner: job logs and artifacts are public.
-          umask 077
+          install -m 600 /dev/null /tmp/nightly-fix-agent-output.md
           timeout $(( deadline_epoch + 5 * 60 - $(date -u +%s) )) \
             claude -p "$prompt" \
               --tools Read,Edit,Write,Bash \

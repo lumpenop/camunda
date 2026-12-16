@@ -3,7 +3,9 @@
 #              validation pass and edits the suite in a job that holds only the
 #              model key, handed over by the caller's broker job through
 #              vault-wrapped-secrets (no Vault login, no GitHub credential), and
-#              runs with a fixed tool allowlist; a separate publish job checks
+#              runs with a fixed tool allowlist (read-only commands run as a
+#              sandbox user without network or write access, see
+#              oc-agent-sandbox-setup.sh); a separate publish job checks
 #              the resulting patch, lints, commits and pushes it to the flaky-fix
 #              branch. It opens no PR: that
 #              is decided by c8-orchestration-cluster-flakiness-fix.yml once the
@@ -110,7 +112,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: |
-            .github/scripts/oc-flakiness
+            .github/scripts
             qa/c8-orchestration-cluster-e2e-test-suite/AGENTS.md
             qa/c8-orchestration-cluster-e2e-test-suite/workspace-templates
 
@@ -169,7 +171,10 @@ jobs:
 
           name="flaky-oc-${VERSION}-$(date -u +%Y%m%d-%H%M)-${GITHUB_RUN_ID}"
           workspace create "$name" --manifest camunda-orchestration-cluster-nightly
-          ws_dir="$HOME/workspaces/${name}/camunda"
+          # Outside the runner's home, which the sandbox user cannot read.
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/oc-agent
+          mv "$HOME/workspaces/${name}" "/srv/oc-agent/${name}"
+          ws_dir="/srv/oc-agent/${name}/camunda"
 
           if [[ "$BASE" == "iter1" ]]; then
             git -C "$ws_dir" fetch --depth 50 origin "$BRANCH"
@@ -251,6 +256,11 @@ jobs:
         working-directory: ${{ steps.ws.outputs.dir }}/${{ env.SUITE_PATH }}
         run: npm ci
 
+      - name: Set up the agent sandbox
+        env:
+          WS_DIR: ${{ steps.ws.outputs.dir }}
+        run: bash .github/scripts/oc-agent-sandbox-setup.sh "${WS_DIR}/${SUITE_PATH}"
+
       - name: Run Claude Code fix agent
         env:
           ANTHROPIC_API_KEY: ${{ fromJSON(steps.unwrap.outputs.secrets).ANTHROPIC_API_KEY }}
@@ -314,9 +324,9 @@ jobs:
           3. Edit files under ${SUITE_PATH}/ only. Keep the diff minimal.
           4. Do NOT commit, push, open a PR, or file issues: the workflow does that after
              it re-validates your change. Do not run Playwright; there is no stack here.
-             Your shell only runs reading commands (unzip -l / -p, jq, git diff / log /
-             show / status, ls, head, tail, wc) and npx tsc, and you can only edit files
-             under the suite and /tmp/flaky-fix-summary.md. A denied call is final.
+             Read files with the Read tool. Your shell only runs read-only commands through
+             agent-ro (agent-ro unzip -p ..., agent-ro jq ..., agent-ro git log ...) and the
+             type check \`agent-lint tsc\`. A denied call is final.
              Only files under tests/, pages/, utils/, resources/ and fixtures.ts /
              test-setup.ts of the suite are accepted; config and package files are not.
           5. If the failure is a product bug and no test-side fix is legitimate, make no
@@ -328,22 +338,26 @@ jobs:
           PROMPT
           )
           cd "$WS_DIR"
-          # dontAsk denies every call the list does not name. No allowed tool reaches the
-          # network or runs code the agent wrote, so the model API is the only egress.
+          # dontAsk denies every call the list does not name. Reads stay in the workspace
+          # and the inputs, so the agent cannot read its own environment; edits stay in
+          # the paths the publisher accepts, so node_modules and the tool configs are out
+          # of reach; read-only commands run as the sandbox user (oc-agent-sandbox-setup.sh).
+          suite_dir="${WS_DIR}/${SUITE_PATH}"
           allowed=(
-            Read Glob Grep
-            "Edit(/${WS_DIR}/${SUITE_PATH}/**)"
-            "Write(/${WS_DIR}/${SUITE_PATH}/**)"
-            "Write(//tmp/flaky-fix-summary.md)"
-            "Bash(unzip -l:*)" "Bash(unzip -p:*)" "Bash(jq:*)"
-            "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" "Bash(git status:*)"
-            "Bash(ls:*)" "Bash(head:*)" "Bash(tail:*)" "Bash(wc:*)"
-            "Bash(npx --no-install tsc --noEmit:*)"
+            "Read(/${WS_DIR}/**)" "Read(//tmp/flaky-evidence/**)"
+            "Read(//tmp/flaky-agent-manual.md)" "Read(//tmp/flaky-fix-summary.md)"
+            "Write(//tmp/flaky-fix-summary.md)" "Edit(//tmp/flaky-fix-summary.md)"
+            "Edit(/${suite_dir}/fixtures.ts)" "Edit(/${suite_dir}/test-setup.ts)"
+            "Bash(agent-ro:*)" "Bash(agent-lint tsc)"
           )
+          for dir in tests pages utils resources; do
+            allowed+=("Edit(/${suite_dir}/${dir}/**)" "Write(/${suite_dir}/${dir}/**)")
+          done
           # The transcript stays on this runner: job logs and artifacts are public.
+          install -m 600 /dev/null /tmp/flaky-agent-output.md
           timeout $(( deadline - $(date -u +%s) )) \
             claude -p "$prompt" \
-              --tools Read,Glob,Grep,Edit,Write,Bash \
+              --tools Read,Edit,Write,Bash \
               --permission-mode dontAsk \
               --strict-mcp-config \
               --allowedTools "${allowed[@]}" \
@@ -378,8 +392,20 @@ jobs:
           cp /tmp/flaky-fix-summary.md /tmp/flaky-fix.patch \
             "/tmp/agent-artifact/${ARTIFACT}/" 2>/dev/null || true
 
-      - name: Upload agent output
+      # The artifact is public, so a credential in it must stop the upload here,
+      # not only the publish job.
+      - name: Scan the agent output for credentials
+        id: scan
         if: always()
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find /tmp/agent-artifact -type f 2>/dev/null)
+          if [ "${#files[@]}" -gt 0 ]; then
+            bash .github/scripts/agent-output-secret-scan.sh "${files[@]}"
+          fi
+
+      - name: Upload agent output
+        if: always() && steps.scan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flaky-agent-iter${{ inputs.iteration }}

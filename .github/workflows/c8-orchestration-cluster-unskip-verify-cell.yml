@@ -396,7 +396,7 @@ jobs:
 
           cd "$SUITE_DIR"
           # The transcript stays on this runner: job logs and artifacts are public.
-          umask 077
+          install -m 600 /dev/null /tmp/unskip-agent-output.md
           timeout $(( deadline + 5 * 60 - $(date +%s) )) \
             claude -p "$prompt" \
               --tools Read,Edit,Write,Bash \
