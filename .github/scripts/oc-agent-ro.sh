@@ -27,6 +27,11 @@ case "$cmd" in
     ;;
 esac
 
+# One sandbox call at a time (see oc-agent-sandbox-setup.sh). The lock's fd is
+# closed for the agent user's processes, so none of them can keep holding it.
+exec 9>/run/oc-agent/sandbox.lock || exit 1
+flock -w 1900 9 || { echo "agent-ro: another sandbox call is still running" >&2; exit 1; }
+
 status=0
 sudo -n -u agent -- env -i \
   HOME=/home/agent \
@@ -35,6 +40,6 @@ sudo -n -u agent -- env -i \
   GIT_CONFIG_NOSYSTEM=1 \
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
   GIT_OPTIONAL_LOCKS=0 GIT_PAGER=cat PAGER=cat \
-  timeout --kill-after=10 120 "$cmd" "$@" || status=$?
+  timeout --kill-after=10 120 "$cmd" "$@" 9>&- || status=$?
 sudo -n pkill -KILL -u agent 2>/dev/null || true
 exit "$status"

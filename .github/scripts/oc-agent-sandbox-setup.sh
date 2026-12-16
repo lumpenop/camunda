@@ -38,6 +38,10 @@ if command -v node >/dev/null 2>&1; then
   node_path="$(dirname "$(command -v node)"):${node_path}"
 fi
 sudo install -d -m 755 /etc/oc-agent
+# The wrappers take one lock for a whole call, since each ends by killing every
+# process of the agent user and unskip-run-tests reuses one run directory.
+# Owned by this user and closed to the agent user, which cannot hold it.
+sudo install -d -o "$(id -u)" -g "$(id -g)" -m 700 /run/oc-agent
 printf '%s\n' "$suite" | sudo tee /etc/oc-agent/suite >/dev/null
 printf '%s\n' "$node_path" | sudo tee /etc/oc-agent/path >/dev/null
 

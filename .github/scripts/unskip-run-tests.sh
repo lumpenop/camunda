@@ -27,8 +27,13 @@ as_agent() {
     CI=true \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
     CAMUNDA_TASKLIST_V2_MODE_ENABLED="$tasklist_v2" \
-    "$@"
+    "$@" 9>&-
 }
+
+# One sandbox call at a time (see oc-agent-sandbox-setup.sh). The lock's fd is
+# closed for the agent user's processes, so none of them can keep holding it.
+exec 9>/run/oc-agent/sandbox.lock || exit 1
+flock -w 1900 9 || { echo "unskip-run-tests: another sandbox call is still running" >&2; exit 1; }
 
 as_agent rm -rf "$run" || exit 1
 as_agent mkdir -p "$run" || exit 1
