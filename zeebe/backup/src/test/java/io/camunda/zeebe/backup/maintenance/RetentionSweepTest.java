@@ -8,6 +8,7 @@
 package io.camunda.zeebe.backup.maintenance;
 
 import static io.camunda.zeebe.backup.api.BackupStatusCode.COMPLETED;
+import static io.camunda.zeebe.backup.api.BackupStatusCode.DELETED;
 import static io.camunda.zeebe.backup.api.BackupStatusCode.IN_PROGRESS;
 import static io.camunda.zeebe.backup.log.TestBackupLog.LOG_ID;
 import static io.camunda.zeebe.backup.log.TestBackupLog.entry;
@@ -46,13 +47,131 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import net.jqwik.api.ForAll;
+import net.jqwik.api.Property;
+import net.jqwik.api.constraints.IntRange;
+import net.jqwik.api.constraints.Size;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 final class RetentionSweepTest {
   private static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
   private static final UUID ROOT = new UUID(0, 1);
   private static final Duration GRACE = Duration.ofMinutes(5);
   private static final String SST = "000007.sst";
+
+  // Each step archives a snapshot, streams three more entries, then takes or deletes a backup.
+  // Two records per index make position/index mix-ups observable, including across forks.
+  @Property(tries = 80)
+  void shouldKeepExactlyTheRestorableSuffix(
+      @ForAll @Size(min = 2, max = 7) final List<@IntRange(min = 0, max = 7) Integer> steps,
+      @ForAll final boolean legacy,
+      @ForAll @IntRange(min = 5, max = 12) final int graceMinutes) {
+    // given
+    final var log = new Log();
+    final var expected = new HashSet<String>();
+    expected.add(LOG_ID.historyManifestKey(ROOT));
+    final var segments = new ArrayList<String>();
+    UUID history = ROOT;
+    int first = legacy ? 0 : steps.size() * 3 - 2;
+    if (legacy) {
+      log.backup(Optional.empty(), Optional.empty(), 2, 1, COMPLETED);
+    }
+    for (int i = 0; i < steps.size(); i++) {
+      final int action = steps.get(i);
+      final int index = i * 3 + 1;
+      if ((action & 1) != 0) {
+        final var child = new UUID(1, index);
+        log.history(
+            HistoryManifest.fork(
+                child, 1, history, index - 1, 2L * (index - 1), START.plusSeconds(index)));
+        expected.add(LOG_ID.historyManifestKey(child));
+        history = child;
+      }
+      final var snapshot = log.snapshot(history, index, index * 2L);
+      final boolean deleted = (action & 2) != 0;
+      if (!deleted || i == steps.size() - 1) {
+        expected.addAll(SnapshotArchive.objectKeys(LOG_ID, snapshot));
+        first = Math.min(first, index);
+      }
+      for (int n = index; n <= index + 2; n++) {
+        segments.add(log.segment(history, n));
+      }
+      if ((action & 4) != 0) {
+        log.store.put(LOG_ID.snapshotPrefix(id(index + 1)) + SST, new byte[0]);
+      }
+      log.backup(
+          Optional.of(history),
+          Optional.of(snapshot.snapshotId()),
+          2L * (index + 2),
+          2L * index + 1,
+          deleted ? DELETED : COMPLETED);
+    }
+    expected.addAll(segments.subList(first, segments.size()));
+    final var dead = new UUID(2, 0);
+    log.history(HistoryManifest.root(dead, 1, START.minusSeconds(1)));
+    log.segment(dead, 1);
+    final var grace = Duration.ofMinutes(graceMinutes);
+
+    // when
+    final var result = log.sweep(grace, START.plus(grace));
+
+    // then
+    assertThat(result.brokenBackups()).isEmpty();
+    assertThat(log.keys()).containsExactlyInAnyOrderElementsOf(expected);
+    final var reader = new BackupLogView(log.store);
+    for (final var status : log.statuses) {
+      final var descriptor = status.descriptor().orElseThrow();
+      if (status.statusCode() == COMPLETED && descriptor.historyId().isPresent()) {
+        final var manifest =
+            new SnapshotArchive(log.store)
+                .getManifest(LOG_ID, descriptor.snapshotId().orElseThrow())
+                .orElseThrow();
+        final var restored = new ArrayList<Long>();
+        reader.streamUntilPosition(
+            LOG_ID,
+            descriptor.historyId().orElseThrow(),
+            legacy ? 2 : manifest.index() + 1,
+            descriptor.checkpointPosition(),
+            e -> restored.add(e.index()));
+        assertThat(restored.getLast() * 2).isEqualTo(descriptor.checkpointPosition());
+      }
+    }
+  }
+
+  @Property(tries = 20)
+  void shouldReportEachBrokenBackupWithoutDeleting(
+      @ForAll @IntRange(min = 2, max = 6) final int missing, @ForAll final boolean removeManifest) {
+    // given
+    final var log = new Log();
+    final var snapshot = log.snapshot(ROOT, 1, 2);
+    for (int i = 1; i <= 6; i++) {
+      if (removeManifest || i != missing) {
+        log.segment(ROOT, i);
+      }
+    }
+    if (removeManifest) {
+      log.store.delete(LOG_ID.snapshotManifestKey(snapshot.snapshotId()));
+    }
+    for (int i = 2; i <= 6; i++) {
+      log.backup(Optional.of(ROOT), Optional.of(snapshot.snapshotId()), i * 2L, 3, COMPLETED);
+    }
+    log.store.put(LOG_ID.snapshotPrefix(id(9)) + SST, new byte[0]);
+    final var before = log.keys();
+
+    // when
+    final var result = log.sweep();
+
+    // then
+    assertThat(result.brokenBackups())
+        .containsExactlyElementsOf(
+            log.statuses.stream()
+                .filter(s -> removeManifest || s.id().checkpointId() >= missing * 2L)
+                .map(BackupStatus::id)
+                .toList());
+    assertThat(log.keys()).isEqualTo(before);
+  }
 
   @Test
   void shouldGateTheEntireSnapshotByBothManifestTimesAndDeleteMarkerFirst() {
@@ -65,15 +184,7 @@ final class RetentionSweepTest {
     final var newer = log.snapshot(ROOT, 2, 4);
     log.segment(ROOT, 3);
     log.snapshot(ROOT, 0, 0);
-    final var deletes = new ArrayList<String>();
-    log.wrap(
-        new ForwardingObjectStore(log.store) {
-          @Override
-          public void delete(final String key) {
-            deletes.add(key);
-            super.delete(key);
-          }
-        });
+    final var deletes = log.trackDeletes();
 
     // when
     log.sweep();
@@ -88,8 +199,9 @@ final class RetentionSweepTest {
     assertThat(log.keys()).containsAll(SnapshotArchive.objectKeys(LOG_ID, newer));
   }
 
-  @Test
-  void shouldProtectLaggingExportersAndPendingSnapshots() {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void shouldProtectLaggingExportersAndPendingSnapshots(final boolean prepared) {
     // given
     final var log = new Log();
     final var pending = log.snapshot(ROOT, 1, 2);
@@ -99,7 +211,12 @@ final class RetentionSweepTest {
       segments.add(log.segment(ROOT, i));
     }
     log.backup(Optional.of(ROOT), Optional.of(backup.snapshotId()), 10, 9, COMPLETED);
-    log.backup(Optional.of(ROOT), Optional.of(pending.snapshotId()), 12, 3, IN_PROGRESS);
+    log.backup(
+        prepared ? Optional.of(ROOT) : Optional.empty(),
+        prepared ? Optional.of(pending.snapshotId()) : Optional.empty(),
+        12,
+        3,
+        IN_PROGRESS);
 
     // when
     log.sweep();
@@ -147,7 +264,8 @@ final class RetentionSweepTest {
       log.store.put(incomplete + i + ".sst", new byte[0]);
     }
     log.now = START.plus(GRACE);
-    log.store.put(incomplete + "zeebe.metadata", new byte[0]);
+    // The fresh key sorts after 0.sst but before the rest, including the next page.
+    log.store.put(incomplete + SST, new byte[0]);
 
     // when
     assertThat(log.sweep().incompleteUploads()).isZero();
@@ -246,7 +364,10 @@ final class RetentionSweepTest {
             LOG_ID.historyManifestKey(fork),
             LOG_ID.snapshotManifestKey(snapshot.snapshotId()));
     log.statuses.clear();
+    final var deletes = log.trackDeletes();
     assertThat(log.sweep().histories()).isEqualTo(2);
+    assertThat(deletes)
+        .containsSubsequence(LOG_ID.historyManifestKey(fork), LOG_ID.historyManifestKey(ROOT));
     assertThat(log.keys())
         .doesNotContain(child, LOG_ID.historyManifestKey(ROOT), LOG_ID.historyManifestKey(fork));
   }
@@ -321,6 +442,19 @@ final class RetentionSweepTest {
 
     void wrap(final ObjectStore objects) {
       when(backups.objectStore()).thenReturn(objects);
+    }
+
+    List<String> trackDeletes() {
+      final var deletes = new ArrayList<String>();
+      wrap(
+          new ForwardingObjectStore(store) {
+            @Override
+            public void delete(final String key) {
+              deletes.add(key);
+              super.delete(key);
+            }
+          });
+      return deletes;
     }
 
     void history(final HistoryManifest history) {
