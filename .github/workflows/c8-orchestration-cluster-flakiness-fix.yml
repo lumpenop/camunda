@@ -790,19 +790,89 @@ jobs:
       project: ${{ inputs.project }}
       label: baseline
 
-  fix1:
-    name: Fix attempt 1
-    needs: [prepare, baseline]
+  # Broker for the agent job: logs in to Vault and hands over only what the
+  # agent needs, so the agent's job never holds id-token.
+  fix1-secrets:
+    name: Fix attempt 1 secrets
+    needs: [baseline]
     if: ${{ !cancelled() && needs.baseline.outputs.verdict == 'scored' }}
-    uses: ./.github/workflows/c8-orchestration-cluster-flakiness-agent.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       id-token: write # Vault JWT login
+    outputs:
+      wrap-token: ${{ steps.wrap.outputs.wrap-token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            .ci/scripts/ci/observe-build-status
+
+      # Read-only and narrowed to workspace-cli-v2: only the agent job's Go
+      # module fetch uses it, and that job revokes it before the agent starts.
+      - name: Generate workspace-cli token
+        id: github-token-workspace-cli
+        uses: camunda/infra-global-github-actions/generate-github-app-token-from-vault-secrets@21e0a6167d8da9a1da3d5e186e345c89b638ea3d # generate-github-app-token-from-vault-secrets-2.0.0
+        with:
+          github-app-id-vault-key: GITHUB_APP_ID
+          github-app-id-vault-path: secret/data/products/qa/ci/github.com/apps/camunda/qa-processes
+          github-app-private-key-vault-key: GITHUB_APP_SECRET
+          github-app-private-key-vault-path: secret/data/products/qa/ci/github.com/apps/camunda/qa-processes
+          vault-auth-method: jwt
+          vault-auth-jwt-role: ${{ secrets.VAULT_JWT_ROLE }}
+          vault-auth-jwt-path: ${{ secrets.VAULT_JWT_PATH }}
+          vault-auth-jwt-audience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          vault-url: ${{ secrets.VAULT_ADDR }}
+          owner: camunda
+          repositories: workspace-cli-v2
+          read-only: true
+          skip-token-revoke: true
+
+      - name: Wrap the agent's secrets
+        id: wrap
+        uses: camunda/infra-global-github-actions/vault-wrapped-secrets/wrap@9547751e1748d096c559639f012fd6c20315e8ab # vault-wrapped-secrets-1.0.3
+        with:
+          vault-url: ${{ secrets.VAULT_ADDR }}
+          vault-auth-jwt-path: ${{ secrets.VAULT_JWT_PATH }}
+          vault-auth-jwt-role: ${{ secrets.VAULT_JWT_ROLE }}
+          vault-auth-jwt-audience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          secrets: |
+            secret/data/products/qa/ci/common CLAUDE_API_KEY | ANTHROPIC_API_KEY;
+          values: |
+            {"WORKSPACE_CLI_TOKEN": "${{ steps.github-token-workspace-cli.outputs.token }}"}
+          wrap-ttl: 10m
+
+      - name: Observe build status
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/observe-build-status
+        with:
+          job_name: "c8-orchestration-cluster-flakiness-fix/fix1-secrets"
+          build_status: ${{ job.status }}
+          secret_vault_address: ${{ secrets.VAULT_ADDR }}
+          secret_vault_jwtRole: ${{ secrets.VAULT_JWT_ROLE }}
+          secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
+          secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+
+  fix1:
+    name: Fix attempt 1
+    needs: [prepare, baseline, fix1-secrets]
+    if: ${{ !cancelled() && needs.baseline.outputs.verdict == 'scored' && needs.fix1-secrets.result == 'success' }}
+    uses: ./.github/workflows/c8-orchestration-cluster-flakiness-agent.yml
+    permissions:
+      contents: read
+      id-token: write # the publish job's Vault JWT login; the agent job drops it
     secrets:
       VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
       VAULT_JWT_ROLE: ${{ secrets.VAULT_JWT_ROLE }}
       VAULT_JWT_PATH: ${{ secrets.VAULT_JWT_PATH }}
       VAULT_JWT_AUDIENCE: ${{ secrets.VAULT_JWT_AUDIENCE }}
+      WRAP_TOKEN: ${{ needs.fix1-secrets.outputs.wrap-token }}
     with:
       version: ${{ inputs.version }}
       target_ref: ${{ needs.prepare.outputs.target_ref }}
@@ -892,19 +962,89 @@ jobs:
           secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
           secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
 
-  fix2:
-    name: Fix attempt 2
-    needs: [prepare, plan-iter2]
+  # Broker for the agent job: logs in to Vault and hands over only what the
+  # agent needs, so the agent's job never holds id-token.
+  fix2-secrets:
+    name: Fix attempt 2 secrets
+    needs: [plan-iter2]
     if: ${{ !cancelled() && needs.plan-iter2.outputs.run_iter2 == 'true' }}
-    uses: ./.github/workflows/c8-orchestration-cluster-flakiness-agent.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       id-token: write # Vault JWT login
+    outputs:
+      wrap-token: ${{ steps.wrap.outputs.wrap-token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            .ci/scripts/ci/observe-build-status
+
+      # Read-only and narrowed to workspace-cli-v2: only the agent job's Go
+      # module fetch uses it, and that job revokes it before the agent starts.
+      - name: Generate workspace-cli token
+        id: github-token-workspace-cli
+        uses: camunda/infra-global-github-actions/generate-github-app-token-from-vault-secrets@21e0a6167d8da9a1da3d5e186e345c89b638ea3d # generate-github-app-token-from-vault-secrets-2.0.0
+        with:
+          github-app-id-vault-key: GITHUB_APP_ID
+          github-app-id-vault-path: secret/data/products/qa/ci/github.com/apps/camunda/qa-processes
+          github-app-private-key-vault-key: GITHUB_APP_SECRET
+          github-app-private-key-vault-path: secret/data/products/qa/ci/github.com/apps/camunda/qa-processes
+          vault-auth-method: jwt
+          vault-auth-jwt-role: ${{ secrets.VAULT_JWT_ROLE }}
+          vault-auth-jwt-path: ${{ secrets.VAULT_JWT_PATH }}
+          vault-auth-jwt-audience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          vault-url: ${{ secrets.VAULT_ADDR }}
+          owner: camunda
+          repositories: workspace-cli-v2
+          read-only: true
+          skip-token-revoke: true
+
+      - name: Wrap the agent's secrets
+        id: wrap
+        uses: camunda/infra-global-github-actions/vault-wrapped-secrets/wrap@9547751e1748d096c559639f012fd6c20315e8ab # vault-wrapped-secrets-1.0.3
+        with:
+          vault-url: ${{ secrets.VAULT_ADDR }}
+          vault-auth-jwt-path: ${{ secrets.VAULT_JWT_PATH }}
+          vault-auth-jwt-role: ${{ secrets.VAULT_JWT_ROLE }}
+          vault-auth-jwt-audience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          secrets: |
+            secret/data/products/qa/ci/common CLAUDE_API_KEY | ANTHROPIC_API_KEY;
+          values: |
+            {"WORKSPACE_CLI_TOKEN": "${{ steps.github-token-workspace-cli.outputs.token }}"}
+          wrap-ttl: 10m
+
+      - name: Observe build status
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/observe-build-status
+        with:
+          job_name: "c8-orchestration-cluster-flakiness-fix/fix2-secrets"
+          build_status: ${{ job.status }}
+          secret_vault_address: ${{ secrets.VAULT_ADDR }}
+          secret_vault_jwtRole: ${{ secrets.VAULT_JWT_ROLE }}
+          secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
+          secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+
+  fix2:
+    name: Fix attempt 2
+    needs: [prepare, plan-iter2, fix2-secrets]
+    if: ${{ !cancelled() && needs.plan-iter2.outputs.run_iter2 == 'true' && needs.fix2-secrets.result == 'success' }}
+    uses: ./.github/workflows/c8-orchestration-cluster-flakiness-agent.yml
+    permissions:
+      contents: read
+      id-token: write # the publish job's Vault JWT login; the agent job drops it
     secrets:
       VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
       VAULT_JWT_ROLE: ${{ secrets.VAULT_JWT_ROLE }}
       VAULT_JWT_PATH: ${{ secrets.VAULT_JWT_PATH }}
       VAULT_JWT_AUDIENCE: ${{ secrets.VAULT_JWT_AUDIENCE }}
+      WRAP_TOKEN: ${{ needs.fix2-secrets.outputs.wrap-token }}
     with:
       version: ${{ inputs.version }}
       target_ref: ${{ needs.prepare.outputs.target_ref }}
@@ -1663,219 +1803,72 @@ jobs:
           secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
           secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
 
-  flaky-review-agent:
-    name: Answer the Copilot review
-    needs: [prepare, decide, flaky-review-fetch]
+  # Broker for the agent job: logs in to Vault and hands over only what the
+  # agent needs, so the agent's job never holds id-token.
+  flaky-review-secrets:
+    name: Copilot review round secrets
+    needs: [flaky-review-fetch]
     if: >-
-      always() && needs.flaky-review-fetch.outputs.threads != ''
-      && needs.flaky-review-fetch.outputs.threads != '0'
+      always() && needs.flaky-review-fetch.outputs.threads != '' && needs.flaky-review-fetch.outputs.threads != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
     permissions:
       contents: read
       id-token: write # Vault JWT login
     outputs:
-      job_id: ${{ job.check_run_id }}
-    env:
-      SUITE_PATH: qa/c8-orchestration-cluster-e2e-test-suite
+      wrap-token: ${{ steps.wrap.outputs.wrap-token }}
     steps:
-      # The contract the responder is held to lives in the suite's AGENTS.md,
-      # and is taken from THIS workflow's commit rather than from the PR branch:
-      # a stable/* branch carries an older copy, or none at all.
-      - name: Checkout the workflow's commit for the agent manual
+      - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: |
-            qa/c8-orchestration-cluster-e2e-test-suite/AGENTS.md
+            .github/actions
+            .ci/scripts/ci/observe-build-status
 
-      - name: Checkout the PR branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Wrap the agent's secrets
+        id: wrap
+        uses: camunda/infra-global-github-actions/vault-wrapped-secrets/wrap@9547751e1748d096c559639f012fd6c20315e8ab # vault-wrapped-secrets-1.0.3
         with:
-          ref: ${{ needs.prepare.outputs.branch }}
-          path: pr
-          persist-credentials: false
-
-      - name: Import Vault secrets
-        id: secrets
-        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-        with:
-          url: ${{ secrets.VAULT_ADDR }}
-          method: jwt
-          role: ${{ secrets.VAULT_JWT_ROLE }}
-          path: ${{ secrets.VAULT_JWT_PATH }}
-          jwtGithubAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
-          exportEnv: false
+          vault-url: ${{ secrets.VAULT_ADDR }}
+          vault-auth-jwt-path: ${{ secrets.VAULT_JWT_PATH }}
+          vault-auth-jwt-role: ${{ secrets.VAULT_JWT_ROLE }}
+          vault-auth-jwt-audience: ${{ secrets.VAULT_JWT_AUDIENCE }}
           secrets: |
-            secret/data/products/qa/ci/common CLAUDE_API_KEY | ANTHROPIC_API_KEY ;
+            secret/data/products/qa/ci/common CLAUDE_API_KEY | ANTHROPIC_API_KEY;
+          wrap-ttl: 10m
 
-      - name: Download what the review said
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: flaky-review-threads
-          path: /tmp
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-
-      - name: Install suite dependencies for lint
-        working-directory: pr/${{ env.SUITE_PATH }}
-        run: npm ci
-
-      - name: Install Claude Code CLI
-        run: |
-          npm install -g @anthropic-ai/claude-code@2.1.156
-          claude --version
-
-      # The agent runs arbitrary commands, so nothing it can reach may grant
-      # write access -- the same boundary the fix agent draws before its own
-      # Claude invocation. Filtering the threads it is shown narrows what can
-      # reach the prompt; it cannot constrain what the model then runs.
-      - name: Assert the responder has no credentials
-        run: |
-          set -euo pipefail
-          rm -f "$HOME/.gitconfig"
-          git -C pr remote set-url origin https://github.com/${{ github.repository }}.git
-          if grep -rqs 'x-access-token' "$HOME/.gitconfig" pr/.git/config; then
-            echo "::error::a credential is still configured"
-            exit 1
-          fi
-
-      - name: Draft the answer to the Copilot review
-        id: review_response
-        continue-on-error: true
-        # A stalled agent must not eat the rest of the job budget: the export
-        # step runs after this one, and continue-on-error does not save it from
-        # a JOB-level timeout.
-        timeout-minutes: 20
-        env:
-          ANTHROPIC_API_KEY: ${{ steps.secrets.outputs.ANTHROPIC_API_KEY }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ needs.flaky-review-fetch.outputs.pr }}
-          THREAD_COUNT: ${{ needs.flaky-review-fetch.outputs.threads }}
-          VERSION: ${{ inputs.version }}
-          SPEC: ${{ inputs.spec }}
-        run: |
-          set -uo pipefail
-          ws_dir="${GITHUB_WORKSPACE}/pr"
-          suite_dir="${ws_dir}/${SUITE_PATH}"
-
-          cp "${SUITE_PATH}"/AGENTS.md /tmp/flaky-agent-manual.md
-
-          threads=$(cat /tmp/copilot-threads.json)
-          review_summary=$(cat /tmp/copilot-review-summary.md 2>/dev/null || echo "")
-
-          prompt=$(cat <<EOF
-          You are the Camunda QA engineer who just opened PR #${PR_NUMBER} in ${REPO}: a fix for the
-          flaky test \`${SPEC}\` on ${VERSION}. Copilot has reviewed it. Answer that review now, in
-          this run -- this is the ONLY automated round, and the human reviewer sees the result next.
-
-          Read "## Review-Response Agent" in /tmp/flaky-agent-manual.md before you start, and follow
-          its "## Code Comments" section for any code comment you add or keep. It is the
-          contract for this step, with two differences that OVERRIDE it here, because this workflow
-          keeps you credential-free:
-
-          - You have NO GitHub credentials and no \`gh\`. Do NOT commit, push, reply in a thread or
-            resolve one, and do not try: you write the answer, and a separate job publishes it.
-          - Ignore the paragraphs about Live Docker Verify and the Finalize PR verification status
-            step. This workflow has neither, and nothing here changes the PR's draft state.
-
-          The ${THREAD_COUNT} unresolved threads Copilot opened, as JSON (thread id, file, line,
-          url, whether the line has since moved, and the comment bodies):
-
-          ${threads}
-
-          Copilot's review overview:
-
-          ${review_summary}
-
-          How to work them:
-
-          1. ONE THREAD AT A TIME. Every thread in that list gets its own reply, written for that
-             thread alone -- never one answer covering several, never a thread left unanswered.
-          2. Judge each on its merits. A fair share of Copilot comments are wrong, already handled
-             elsewhere, or out of scope for this PR. Read the surrounding code before you decide --
-             never apply a suggestion just because it was made, and never dismiss one unread.
-          3. ACCEPTED: make the change in ${ws_dir} (already checked out on this PR's branch), keep
-             the diff minimal, and run lint on the changed files from ${suite_dir}:
-               npx prettier --write <changed files> && npx eslint <changed files>
-             Leave the change in the working tree -- do NOT commit it. Only these paths may change:
-             ${SUITE_PATH}/{tests,pages,utils,resources}/** and ${SUITE_PATH}/{fixtures,test-setup}.ts.
-             A change anywhere else is rejected by the publisher and costs the whole round, so if a
-             suggestion needs one, treat it as rule 5 instead.
-          4. REJECTED: the reply carries the concrete reason -- wrong, contradicts a repo
-             convention, already handled, or it would mask the very flake this PR exists to fix.
-             A silent dismissal is not acceptable.
-          5. TOO COMPLICATED, needs a maintainer's call, or valid but out of scope: say exactly
-             that and why in the reply. This is the right outcome whenever the change would be
-             larger than this PR, or you are not confident -- the human reviewer picks it up.
-          6. This PR's own constraints still bind you: never mask a failure, no continue-on-error,
-             no test.skip / test.fixme / .only, no Playwright retries, no refactors, no dependency
-             bumps, no unrelated edits. A suggestion that would breach one of those is a REJECT,
-             with that as the reason. In particular, making the test pass by weakening what it
-             asserts defeats the point of the fix.
-
-          When you are done, write /tmp/review-response.json. One entry per thread, and the counts
-          must add up to ${THREAD_COUNT}:
-
-            {"pr": ${PR_NUMBER}, "threads": ${THREAD_COUNT},
-             "accepted": 0, "rejected": 0, "left_open": 0,
-             "replies": [
-               {"id": "<thread id, copied EXACTLY from the list above>",
-                "verdict": "accepted" | "rejected" | "left_open",
-                "body": "<your reply, markdown>"}
-             ]}
-
-          Only the ids from that list are published; anything else is discarded, and a thread you
-          leave out gets a placeholder reply and stays open. A verdict that is not one of the three
-          is treated as "left_open". The publisher commits and pushes your accepted changes as ONE
-          follow-up commit, posts each body in its own thread, appends the pushed commit SHA to
-          every accepted reply, and resolves the accepted and rejected threads. If the push fails,
-          your accepted threads are told so and left open. Write nothing into a body that claims a
-          commit SHA, a push or a resolve yourself -- you cannot know them.
-          EOF
-          )
-
-          cd "$ws_dir"
-          # `shell: bash` means `bash -e`, which `set -uo pipefail` does not undo
-          # -- so an unguarded failing pipeline here would end the step and skip
-          # the export below, losing a round the agent may have completed.
-          claude_rc=0
-          claude -p "$prompt" --dangerously-skip-permissions 2>&1 \
-            | tee /tmp/claude-review-response.md || claude_rc=$?
-          [ "$claude_rc" -eq 0 ] \
-            || echo "::warning::the review-response agent exited ${claude_rc}; recovering whatever it left behind."
-
-      # Everything that crosses into the privileged job goes through this
-      # artifact: a patch, the agent's manifest, and the trusted thread list the
-      # await step produced. Nothing else the agent may have left on this runner
-      # -- a git hook, a tampered node_modules/.bin entry -- travels with it.
-      - name: Export the round for publication
-        id: export
+      - name: Observe build status
         if: always()
         continue-on-error: true
-        run: |
-          set -uo pipefail
-          out="$RUNNER_TEMP/round"
-          mkdir -p "$out"
-          # `git add` runs no hooks; `git commit` would, and is left to the
-          # clean runner.
-          git -C pr add -A 2>/dev/null || true
-          git -C pr diff --cached --binary > "$out/review.patch" 2>/dev/null || : > "$out/review.patch"
-          cp /tmp/review-response.json "$out/response.json" 2>/dev/null || echo '{}' > "$out/response.json"
-          cp /tmp/claude-review-response.md "$out/agent-log.md" 2>/dev/null || : > "$out/agent-log.md"
-          echo "patch bytes: $(wc -c < "$out/review.patch")"
-
-      - name: Upload the round
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/observe-build-status
         with:
-          name: flaky-review-round
-          path: ${{ runner.temp }}/round
-          retention-days: 7
+          job_name: "c8-orchestration-cluster-flakiness-fix/flaky-review-secrets"
+          build_status: ${{ job.status }}
+          secret_vault_address: ${{ secrets.VAULT_ADDR }}
+          secret_vault_jwtRole: ${{ secrets.VAULT_JWT_ROLE }}
+          secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
+          secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+
+  flaky-review-agent:
+    name: Answer the Copilot review
+    needs: [prepare, decide, flaky-review-fetch, flaky-review-secrets]
+    if: >-
+      always() && needs.flaky-review-fetch.outputs.threads != '' && needs.flaky-review-fetch.outputs.threads != '0'
+      && needs.flaky-review-secrets.result == 'success'
+    uses: ./.github/workflows/c8-orchestration-cluster-flakiness-review-agent.yml
+    permissions:
+      contents: read
+    secrets:
+      VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+      WRAP_TOKEN: ${{ needs.flaky-review-secrets.outputs.wrap-token }}
+    with:
+      branch: ${{ needs.prepare.outputs.branch }}
+      pr: ${{ needs.flaky-review-fetch.outputs.pr }}
+      threads: ${{ needs.flaky-review-fetch.outputs.threads }}
+      version: ${{ inputs.version }}
+      spec: ${{ inputs.spec }}
 
   # The responder runs an agent with a shell, so nothing secret-bearing may run
   # on its runner after that: the agent can write $GITHUB_ENV, $GITHUB_PATH, or
@@ -1943,6 +1936,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/oc-flakiness
+            .github/scripts/agent-output-secret-scan.sh
             .github/actions
             .ci/scripts/ci/observe-build-status
 
@@ -1963,6 +1957,18 @@ jobs:
         with:
           name: flaky-review-round
           path: ${{ runner.temp }}/round
+
+      # Both files would be published: the patch as a commit, the replies as PR
+      # comments. On a match the round is dropped and the threads get the
+      # placeholder reply.
+      - name: Scan the round for credentials
+        run: |
+          set -uo pipefail
+          round="${RUNNER_TEMP}/round"
+          if ! bash .github/scripts/agent-output-secret-scan.sh "$round/review.patch" "$round/response.json"; then
+            : > "$round/review.patch"
+            echo '{}' > "$round/response.json"
+          fi
 
       - name: Generate GitHub App Token
         id: github-token
@@ -2071,7 +2077,11 @@ jobs:
           cd pr
           mapfile -t ts < "${RUNNER_TEMP}/ts-files.txt"
           if [ "${#ts[@]}" -gt 0 ]; then
-            if ! ( cd "$SUITE_PATH" && npx prettier --check "${ts[@]}" && npx eslint "${ts[@]}" ); then
+            # Pinned to the suite-root configs, so no config lookup can reach a
+            # file the patch added. The agent cannot run prettier itself.
+            if ! ( cd "$SUITE_PATH" \
+                   && npx prettier --config .prettierrc --no-editorconfig --write "${ts[@]}" \
+                   && npx eslint --config eslint.config.js "${ts[@]}" ); then
               echo "::error::the round's changes do not pass lint"
               { echo "pushed="; echo "error=the change did not pass lint"; } >> "$GITHUB_OUTPUT"
               exit 0
@@ -2089,6 +2099,7 @@ jobs:
             { echo "pushed="; echo "error=the change did not typecheck"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          git add -A -- "$SUITE_PATH"
           git config user.name "qa-processes[bot]"
           git config user.email "qa-processes[bot]@users.noreply.github.com"
           # This checkout is clean, but a hook would run with the token present,
@@ -2320,12 +2331,6 @@ jobs:
               || echo "**${FAILED} thread(s) could not be answered or resolved** and are still open — publication did not reach them."
             [ -z "$PUSHED" ] || echo ""
             [ -z "$PUSHED" ] || echo "Follow-up commit: \`${PUSHED}\` (not re-measured)."
-            if [ -f "${RUNNER_TEMP}/round/agent-log.md" ]; then
-              echo
-              echo '```'
-              tail -c 20000 "${RUNNER_TEMP}/round/agent-log.md"
-              echo '```'
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Observe build status
