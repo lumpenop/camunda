@@ -12,6 +12,7 @@ import io.camunda.configuration.Secrets.AzureKeyVaultStore;
 import io.camunda.configuration.Secrets.EnvStore;
 import io.camunda.configuration.Secrets.FileStore;
 import io.camunda.configuration.Secrets.GcpSecretManagerStore;
+import io.camunda.configuration.Secrets.HashiCorpVaultStore;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -47,6 +48,7 @@ record StoreScope(
     @Nullable Path directory) {
 
   private static final int HTTPS_PORT = 443;
+  private static final int HTTP_PORT = 80;
   private static final int MAX_DIRECTORIES_WALKED = 1_000;
   private static final Pattern PROJECT_NUMBER = Pattern.compile("[0-9]+");
   private static final Pattern SECRET_ARN =
@@ -119,6 +121,24 @@ record StoreScope(
         vaultUrl == null ? null : vault(vaultUrl),
         Objects.requireNonNullElse(store.getPathPrefix(), "").toLowerCase(Locale.ROOT),
         container == null ? null : container.toLowerCase(Locale.ROOT));
+  }
+
+  /**
+   * Vault paths are case-sensitive, so they are compared as written. The backend is the server, the
+   * namespace and the mount, since a store reads only below its mount.
+   */
+  static StoreScope of(final HashiCorpVaultStore store) {
+    final var address = store.getAddress();
+    final var backend =
+        address == null
+            ? null
+            : String.join(
+                "|",
+                server(address),
+                Objects.requireNonNullElse(store.getNamespace(), ""),
+                store.getMount());
+    return new StoreScope(
+        backend, Objects.requireNonNullElse(store.getPathPrefix(), ""), store.getContainerPath());
   }
 
   /** Whether the two stores, of the same type, can read a secret in common. */
@@ -262,6 +282,27 @@ record StoreScope(
     return uri.getHost().toLowerCase(Locale.ROOT)
         + ":"
         + (uri.getPort() == -1 ? HTTPS_PORT : uri.getPort());
+  }
+
+  /**
+   * The server's scheme, host and port, so that addresses differing only in case or an explicit
+   * default port match. An address that doesn't parse is kept as written, and building its store
+   * rejects it.
+   */
+  private static String server(final String address) {
+    final URI uri;
+    try {
+      uri = new URI(address);
+    } catch (final URISyntaxException invalid) {
+      return address;
+    }
+    if (uri.getHost() == null || uri.getScheme() == null) {
+      return address;
+    }
+    final var scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+    final int port =
+        uri.getPort() != -1 ? uri.getPort() : "http".equals(scheme) ? HTTP_PORT : HTTPS_PORT;
+    return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port;
   }
 
   /** Walks the directories below a directory, without following symlinks, looking for one. */
