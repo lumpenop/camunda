@@ -68,8 +68,9 @@ import org.rocksdb.WriteOptions;
 public final class PreviousMinorReader {
 
   private static final long EXTENSION_EVERY = 100;
-
   private static final long EXTENSION_SEED_OFFSET = 1_000;
+  private static final long LARGE_VALUES = 20;
+  private static final long COMPOSITE_PARENTS = 100;
 
   private PreviousMinorReader() {}
 
@@ -87,8 +88,8 @@ public final class PreviousMinorReader {
 
   /**
    * Arguments: snapshot folder, runtime folder (must not exist), seed, entries per column family,
-   * comma separated {@code NAME=id} pairs with the current code's {@link ZbColumnFamilies} IDs. It
-   * reads the recovered copy, then writes to it and reads again.
+   * and comma separated {@code NAME=id} pairs with the current code's {@link ZbColumnFamilies} IDs.
+   * It reads the recovered copy, then writes to it and reads again.
    */
   private static void recoverReadAndExtend(final String[] args) throws Exception {
     final File snapshotDir = new File(args[1]);
@@ -189,6 +190,8 @@ public final class PreviousMinorReader {
     System.out.println(
         reportPrefix + "prefixSeek.entries=" + prefixSeeks(db, handle, expected, families));
     System.out.println(reportPrefix + "get.entries=" + gets(db, handle, expected, families));
+    System.out.println(
+        reportPrefix + "get.absentKeys=" + getsOfDeletedKeys(db, handle, expected, families));
   }
 
   /**
@@ -327,6 +330,25 @@ public final class PreviousMinorReader {
     return found[0];
   }
 
+  private static long getsOfDeletedKeys(
+      final RocksDB db,
+      final ColumnFamilyHandle handle,
+      final ExpectedState expected,
+      final long[] families)
+      throws RocksDBException {
+    long absent = 0;
+    for (final long family : families) {
+      for (final byte[] key : expected.deletedKeys(family)) {
+        if (db.get(handle, key) != null) {
+          throw new IllegalStateException(
+              "Deleted key %s is still readable".formatted(HexFormat.of().formatHex(key)));
+        }
+        absent++;
+      }
+    }
+    return absent;
+  }
+
   private static void expectNext(
       final RocksIterator iterator, final byte[] expectedKey, final byte[] expectedValue)
       throws RocksDBException {
@@ -354,6 +376,14 @@ public final class PreviousMinorReader {
       throw new IllegalStateException(
           "Iterator found more entries, next key " + HexFormat.of().formatHex(iterator.key()));
     }
+  }
+
+  private static byte[] compositeKey(final long family, final long index, final long second) {
+    return ByteBuffer.allocate(3 * Long.BYTES)
+        .putLong(family)
+        .putLong(index)
+        .putLong(second)
+        .array();
   }
 
   /** Sorts right after {@link #key} of the same index, before the key of the next index. */
@@ -422,17 +452,49 @@ public final class PreviousMinorReader {
     void accept(byte[] key, byte[] value) throws RocksDBException;
   }
 
-  /** The entries a column family must hold, in key order. */
+  /**
+   * The entries a column family must hold, in key order. Besides the sequential entries, the writer
+   * has overwritten every index with {@code index % 1000 == 1} twice (last with seed + 2), deleted
+   * every index with {@code index % 1000 == 2}, added {@value LARGE_VALUES} keys at indexes n..n+19
+   * with 40 KiB values, and added composite keys: for {@value COMPOSITE_PARENTS} indexes from n+20,
+   * each with the second parts 0, 1 and 2, as 3 longs (family, index, second part). Composite
+   * values are {@code value(seed + 4, family, 3 * parent + second, 100)}. The extension never
+   * touches those indexes.
+   */
   private record ExpectedState(long seed, long entriesPerFamily, boolean extended) {
 
     void forEachEntry(final long family, final EntryConsumer consumer) throws RocksDBException {
       for (long index = 0; index < entriesPerFamily; index++) {
-        consumer.accept(key(family, index), value(seed, family, index, 100));
+        if (index % 1000 == 2) {
+          continue;
+        }
+        final long valueSeed = index % 1000 == 1 ? seed + 2 : seed;
+        consumer.accept(key(family, index), value(valueSeed, family, index, 100));
         if (extended && index % EXTENSION_EVERY == 0) {
           consumer.accept(
               extensionKey(family, index), value(seed + EXTENSION_SEED_OFFSET, family, index, 100));
         }
       }
+      for (long j = 0; j < LARGE_VALUES; j++) {
+        final long index = entriesPerFamily + j;
+        consumer.accept(key(family, index), value(seed, family, index, 40 * 1024));
+      }
+      for (long parent = 0; parent < COMPOSITE_PARENTS; parent++) {
+        for (long second = 0; second < 3; second++) {
+          final long index = entriesPerFamily + LARGE_VALUES + parent;
+          consumer.accept(
+              compositeKey(family, index, second),
+              value(seed + 4, family, 3 * parent + second, 100));
+        }
+      }
+    }
+
+    List<byte[]> deletedKeys(final long family) {
+      final List<byte[]> keys = new ArrayList<>();
+      for (long index = 2; index < entriesPerFamily; index += 1000) {
+        keys.add(key(family, index));
+      }
+      return keys;
     }
   }
 }
