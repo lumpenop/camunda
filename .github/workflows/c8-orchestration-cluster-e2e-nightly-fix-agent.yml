@@ -345,7 +345,8 @@ jobs:
           /tmp/fix-meta.json; the workflow then verifies every fix change against a live environment
           and publishes the changes, files the product-bug issues and opens the PRs. Read files with the
           Read tool; run any read-only command through agent-ro (agent-ro jq ..., agent-ro git log ...,
-          agent-ro unzip -p ...), make branches and commits with agent-git (agent-git switch -c ...,
+          agent-ro unzip -p ...; it runs from the workspace root, so pass any other path absolute),
+          make branches and commits with agent-git (agent-git switch -c ...,
           agent-git add ..., agent-git commit -m ...), and type-check and lint with agent-lint, as the manual describes. A
           denied tool call is final, not something to work around.
 
@@ -367,11 +368,19 @@ jobs:
             "Read(//tmp/nightly-fix-agent-codeowners)"
             "Write(//tmp/fix-meta.json)" "Edit(//tmp/fix-meta.json)"
             "Bash(agent-ro:*)"
-            "Bash(agent-git:*)" "Bash(date)" "Bash(date -u)" "Bash(date +%s)" "Bash(date -u +%H:%M)" "Bash(cd:*)"
+            "Bash(agent-git:*)" "Bash(date)" "Bash(date -u)" "Bash(date +%s)" "Bash(date -u +%H:%M)"
           )
           # Git runs what its config names, and the agent's commits run as the
           # runner user, so .git/ stays out of reach even in workflow mode.
-          denied=("Edit(/${WS_DIR}/.git/**)" "Write(/${WS_DIR}/.git/**)")
+          # Nothing the agent writes may change what Claude or git loads: Claude
+          # starts outside the workspace, with only the user settings and the
+          # sandbox's hook settings (oc-agent-sandbox-setup.sh).
+          denied=(
+            "Edit(/${WS_DIR}/.git/**)" "Write(/${WS_DIR}/.git/**)"
+            "Edit(//**/.claude/**)" "Write(//**/.claude/**)" "Edit(//**/CLAUDE.md)" "Write(//**/CLAUDE.md)"
+            "Edit(//**/CLAUDE.local.md)" "Write(//**/CLAUDE.local.md)"
+            "Edit(//**/.git/**)" "Write(//**/.git/**)" "Edit(//**/.git)" "Write(//**/.git)"
+          )
           if [ "$MODE" = "tests" ]; then
             # json-body-assertions/ is generated and its generator fetches the API spec,
             # so the agent neither edits nor regenerates it.
@@ -388,7 +397,7 @@ jobs:
             allowed+=("Edit(/${WS_DIR}/**)" "Write(/${WS_DIR}/**)")
           fi
 
-          cd "$WS_DIR"
+          cd /etc/oc-agent/cwd
           # The transcript stays on this runner: job logs and artifacts are public.
           install -m 600 /dev/null /tmp/nightly-fix-agent-output.md
           timeout $(( deadline_epoch + 5 * 60 - $(date -u +%s) )) \
@@ -396,6 +405,8 @@ jobs:
               --tools Read,Edit,Write,Bash \
               --permission-mode dontAsk \
               --strict-mcp-config \
+              --setting-sources user \
+              --settings /etc/oc-agent/claude-settings.json \
               --allowedTools "${allowed[@]}" \
               --disallowedTools "${denied[@]}" \
               > /tmp/nightly-fix-agent-output.md 2>&1 \

@@ -6,6 +6,7 @@
 # Installed as /usr/local/bin/agent-ro.
 #
 # Usage: agent-ro <command> [args...]
+#   Runs from the workspace's repository root, so relative paths start there.
 set -uo pipefail
 
 cmd="${1:-}"
@@ -32,6 +33,7 @@ esac
 exec 9>/run/oc-agent/sandbox.lock || exit 1
 flock -w 1900 9 || { echo "agent-ro: another sandbox call is still running" >&2; exit 1; }
 
+cd "$(cat /etc/oc-agent/repo)" || exit 1
 status=0
 sudo -n -u agent -- env -i \
   HOME=/home/agent \

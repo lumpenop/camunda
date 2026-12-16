@@ -341,7 +341,8 @@ jobs:
           specs on your change, pushes it onto ${BRANCH} when the run is better, and reopens
           the bug of a test you record as a product bug when the run confirms it still fails.
           Read files with the Read tool, run read-only commands through agent-ro (agent-ro jq
-          ..., agent-ro git log ...) and type-check and lint with agent-lint. A denied tool
+          ..., agent-ro git log ..., from the repository root ${WS_DIR}; pass other paths absolute)
+          and type-check and lint with agent-lint. A denied tool
           call is final, not something to work around.
 
           Stop by $(date -u -d "@${deadline}" +%H:%M) UTC (read the clock with "date -u +%H:%M"). When done, write ${OUT}/unskip-meta.json
@@ -356,7 +357,15 @@ jobs:
             "Read(/${WS_DIR}/**)" "Read(/${OUT}/**)" "Read(//home/agent/run/**)"
             "Write(/${OUT}/unskip-meta.json)" "Edit(/${OUT}/unskip-meta.json)"
             "Bash(unskip-run-tests)" "Bash(agent-ro:*)" "Bash(agent-lint:*)"
-            "Bash(date)" "Bash(date -u)" "Bash(date +%s)" "Bash(date -u +%H:%M)" "Bash(cd:*)"
+            "Bash(date)" "Bash(date -u)" "Bash(date +%s)" "Bash(date -u +%H:%M)"
+          )
+          # Nothing the agent writes may change what Claude or git loads: Claude
+          # starts outside the workspace, with only the user settings and the
+          # sandbox's hook settings (oc-agent-sandbox-setup.sh).
+          denied=(
+            "Edit(//**/.claude/**)" "Write(//**/.claude/**)" "Edit(//**/CLAUDE.md)" "Write(//**/CLAUDE.md)"
+            "Edit(//**/CLAUDE.local.md)" "Write(//**/CLAUDE.local.md)"
+            "Edit(//**/.git/**)" "Write(//**/.git/**)" "Edit(//**/.git)" "Write(//**/.git)"
           )
           # json-body-assertions/ is generated and its generator fetches the API
           # spec, so the agent neither edits nor regenerates it.
@@ -365,7 +374,7 @@ jobs:
           done
           allowed+=("Edit(/${SUITE_DIR}/fixtures.ts)" "Edit(/${SUITE_DIR}/test-setup.ts)")
 
-          cd "$SUITE_DIR"
+          cd /etc/oc-agent/cwd
           # The transcript stays on this runner: job logs and artifacts are public.
           install -m 600 /dev/null /tmp/unskip-agent-output.md
           timeout $(( deadline + 5 * 60 - $(date +%s) )) \
@@ -373,7 +382,10 @@ jobs:
               --tools Read,Edit,Write,Bash \
               --permission-mode dontAsk \
               --strict-mcp-config \
+              --setting-sources user \
+              --settings /etc/oc-agent/claude-settings.json \
               --allowedTools "${allowed[@]}" \
+              --disallowedTools "${denied[@]}" \
               > /tmp/unskip-agent-output.md 2>&1 \
             || echo "::warning::the agent exited non-zero or hit its deadline"
 

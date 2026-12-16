@@ -79,6 +79,18 @@ if [ -n "$repo" ] && ! agent-git --verify >/dev/null 2>&1; then
   problem "agent-git does not accept the workspace's git config"
 fi
 
+# 6. The tool hook Claude starts with refuses shell syntax: a hook that fails
+#    any other way than exit 2 would let every call through.
+hook_rc() {
+  jq -nc --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}' \
+    | /usr/local/bin/oc-agent-tool-hook >/dev/null 2>&1
+  echo $?
+}
+if [ ! -s /etc/oc-agent/claude-settings.json ] || [ ! -d /etc/oc-agent/cwd ] \
+   || [ "$(hook_rc 'agent-ro cat < /etc/passwd')" != 2 ] || [ "$(hook_rc 'agent-ro git log')" != 0 ]; then
+  problem "the Claude Code tool hook is not in place"
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "Agent credential boundary: no OIDC token, no credential in the environment or git config, sandbox closed."
 fi

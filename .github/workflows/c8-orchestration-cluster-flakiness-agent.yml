@@ -331,7 +331,8 @@ jobs:
           4. Do NOT commit, push, open a PR, or file issues: the workflow does that after
              it re-validates your change. Do not run Playwright; there is no stack here.
              Read files with the Read tool. Your shell only runs read-only commands through
-             agent-ro (agent-ro unzip -p ..., agent-ro jq ..., agent-ro git log ...) and the
+             agent-ro (agent-ro unzip -p ..., agent-ro jq ..., agent-ro git log ..., from the
+             workspace root; pass other paths absolute) and the
              type check \`agent-lint tsc\`. A denied call is final.
              Only files under tests/, pages/, utils/, resources/ and fixtures.ts /
              test-setup.ts of the suite are accepted; config and package files are not.
@@ -343,7 +344,6 @@ jobs:
           what you changed and why it removes the race, or why you changed nothing.
           PROMPT
           )
-          cd "$WS_DIR"
           # dontAsk denies every call the list does not name. Reads stay in the workspace
           # and the inputs, so the agent cannot read its own environment; edits stay in
           # the paths the publisher accepts, so node_modules and the tool configs are out
@@ -359,6 +359,15 @@ jobs:
           for dir in tests pages utils resources; do
             allowed+=("Edit(/${suite_dir}/${dir}/**)" "Write(/${suite_dir}/${dir}/**)")
           done
+          # Nothing the agent writes may change what Claude or git loads: Claude
+          # starts outside the workspace, with only the user settings and the
+          # sandbox's hook settings (oc-agent-sandbox-setup.sh).
+          denied=(
+            "Edit(//**/.claude/**)" "Write(//**/.claude/**)" "Edit(//**/CLAUDE.md)" "Write(//**/CLAUDE.md)"
+            "Edit(//**/CLAUDE.local.md)" "Write(//**/CLAUDE.local.md)"
+            "Edit(//**/.git/**)" "Write(//**/.git/**)" "Edit(//**/.git)" "Write(//**/.git)"
+          )
+          cd /etc/oc-agent/cwd
           # The transcript stays on this runner: job logs and artifacts are public.
           install -m 600 /dev/null /tmp/flaky-agent-output.md
           timeout $(( deadline - $(date -u +%s) )) \
@@ -366,7 +375,10 @@ jobs:
               --tools Read,Edit,Write,Bash \
               --permission-mode dontAsk \
               --strict-mcp-config \
+              --setting-sources user \
+              --settings /etc/oc-agent/claude-settings.json \
               --allowedTools "${allowed[@]}" \
+              --disallowedTools "${denied[@]}" \
               > /tmp/flaky-agent-output.md 2>&1 \
             || echo "::warning::the agent exited non-zero or hit its deadline"
 

@@ -188,7 +188,8 @@ jobs:
           3. ACCEPTED: make the change in ${ws_dir} (already checked out on this PR's branch) and
              keep the diff minimal. You can typecheck with \`agent-lint tsc\`; the publisher runs
              prettier and eslint. Read files with the Read tool; your shell runs nothing else but
-             read-only commands through agent-ro (agent-ro jq ..., agent-ro git log ...); a denied
+             read-only commands through agent-ro (agent-ro jq ..., agent-ro git log ..., from the
+             workspace root; pass other paths absolute); a denied
              call is final. Leave the change in the working tree -- do NOT commit it. Only these paths may change:
              ${SUITE_PATH}/{tests,pages,utils,resources}/** and ${SUITE_PATH}/{fixtures,test-setup}.ts.
              A change anywhere else is rejected by the publisher and costs the whole round, so if a
@@ -226,7 +227,6 @@ jobs:
           EOF
           )
 
-          cd "$ws_dir"
           # `shell: bash` means `bash -e`, which `set -uo pipefail` does not undo
           # -- so an unguarded failing pipeline here would end the step and skip
           # the export below, losing a round the agent may have completed.
@@ -245,6 +245,15 @@ jobs:
             "Write(//tmp/review-response.json)" "Edit(//tmp/review-response.json)"
             "Bash(agent-ro:*)" "Bash(agent-lint tsc)"
           )
+          # Nothing the agent writes may change what Claude or git loads: Claude
+          # starts outside the workspace, with only the user settings and the
+          # sandbox's hook settings (oc-agent-sandbox-setup.sh).
+          denied=(
+            "Edit(//**/.claude/**)" "Write(//**/.claude/**)" "Edit(//**/CLAUDE.md)" "Write(//**/CLAUDE.md)"
+            "Edit(//**/CLAUDE.local.md)" "Write(//**/CLAUDE.local.md)"
+            "Edit(//**/.git/**)" "Write(//**/.git/**)" "Edit(//**/.git)" "Write(//**/.git)"
+          )
+          cd /etc/oc-agent/cwd
           claude_rc=0
           # The transcript stays on this runner: job logs and artifacts are public.
           install -m 600 /dev/null /tmp/claude-review-response.md
@@ -252,7 +261,10 @@ jobs:
             --tools Read,Edit,Write,Bash \
             --permission-mode dontAsk \
             --strict-mcp-config \
+            --setting-sources user \
+            --settings /etc/oc-agent/claude-settings.json \
             --allowedTools "${allowed[@]}" \
+            --disallowedTools "${denied[@]}" \
             > /tmp/claude-review-response.md 2>&1 || claude_rc=$?
           [ "$claude_rc" -eq 0 ] \
             || echo "::warning::the review-response agent exited ${claude_rc}; recovering whatever it left behind."

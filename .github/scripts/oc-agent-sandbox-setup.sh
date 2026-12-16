@@ -14,6 +14,10 @@
 # The agent user has no credential, cannot read the runner user's home or
 # processes, cannot write to the workspace, and can reach nothing but loopback.
 #
+# Claude Code starts with --settings /etc/oc-agent/claude-settings.json, whose
+# hook (oc-agent-tool-hook) refuses shell syntax the runner's shell would act
+# on, and from /etc/oc-agent/cwd, a directory the agent cannot write.
+#
 # Usage: oc-agent-sandbox-setup.sh <suite dir>
 #   The workspace holding the suite must sit outside the runner user's home.
 set -euo pipefail
@@ -54,6 +58,11 @@ sudo install -m 755 "$scripts/unskip-run-tests.sh" /usr/local/bin/unskip-run-tes
 sudo install -m 755 "$scripts/oc-agent-playwright.sh" /usr/local/bin/oc-agent-playwright
 sudo install -m 755 "$scripts/oc-agent-kill.sh" /usr/local/bin/oc-agent-kill
 sudo install -m 755 "$scripts/oc-agent-git.sh" /usr/local/bin/agent-git
+sudo install -m 755 "$scripts/oc-agent-tool-hook.py" /usr/local/bin/oc-agent-tool-hook
+sudo install -d -m 755 /etc/oc-agent/cwd
+jq -n '{hooks: {PreToolUse: [{matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                              hooks: [{type: "command", command: "/usr/local/bin/oc-agent-tool-hook"}]}]}}' \
+  | sudo tee /etc/oc-agent/claude-settings.json >/dev/null
 
 # agent-git and the jobs that run git after the agent check the workspace's
 # git config against this copy, taken before the agent starts.
