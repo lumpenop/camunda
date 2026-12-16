@@ -101,8 +101,9 @@ jobs:
           path: /tmp/scope
 
       # camunda/camunda is public, so the clone needs no token. It sits outside
-      # the runner's home, which the sandbox user cannot read. 30 days of history
-      # let Gate B of the product-bug escalation work offline.
+      # the runner's home, which the sandbox user cannot read. 30 days of history,
+      # with their file contents, let Gate B of the product-bug escalation work
+      # offline: the sandbox user cannot fetch a missing blob.
       - name: Clone the unskip PR branch
         id: ws
         env:
@@ -110,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/oc-agent
-          git clone --quiet --no-tags --single-branch --branch "$BRANCH" --filter=blob:none \
+          git clone --quiet --no-tags --single-branch --branch "$BRANCH" \
             --shallow-since="$(date -u -d '30 days ago' +%Y-%m-%d)" \
             "https://github.com/${GITHUB_REPOSITORY}.git" "$WS_DIR"
           git -C "$WS_DIR" config core.hooksPath /dev/null
