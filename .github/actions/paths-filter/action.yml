@@ -347,6 +347,8 @@ runs:
           - '**/src/it/**'
           # extra source root registered via build-helper-maven-plugin in the configuration module
           - 'configuration/src/build/**'
+          - 'zeebe/zb-db/src/previous-minor/check.sh'
+          - 'zeebe/zb-db/src/previous-minor/resolve-classpath.xml'
 
         maven-change:
           - 'bom/**'
