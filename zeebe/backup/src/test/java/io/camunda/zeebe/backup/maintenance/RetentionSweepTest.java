@@ -174,6 +174,32 @@ final class RetentionSweepTest {
   }
 
   @Test
+  void shouldReclaimSupersededSnapshotsAndLogWhileUploadsOutpaceGrace() {
+    // given: snapshots every five minutes, with a lagging exporter on the newest
+    final var log = new Log();
+    final var segments = new ArrayList<String>();
+    final var expected = new HashSet<String>();
+    expected.add(LOG_ID.historyManifestKey(ROOT));
+    for (int i = 1; i <= 5; i++) {
+      log.now = START.plus(Duration.ofMinutes(5L * i));
+      segments.add(log.segment(ROOT, i));
+      final var snapshot = log.snapshot(ROOT, i, i == 5 ? 4 : 2L * i);
+      if (i >= 3) {
+        expected.addAll(SnapshotArchive.objectKeys(LOG_ID, snapshot));
+      }
+    }
+
+    // when
+    final var result = log.sweep(Duration.ofMinutes(10), log.now);
+
+    // then: snapshot 3 has aged, but snapshot 5 still needs position 5 at index 3
+    assertThat(result.snapshots()).isEqualTo(2);
+    assertThat(result.segments()).isEqualTo(2);
+    expected.addAll(segments.subList(2, 5));
+    assertThat(log.keys()).containsExactlyInAnyOrderElementsOf(expected);
+  }
+
+  @Test
   void shouldGateTheEntireSnapshotByBothManifestTimesAndDeleteMarkerFirst() {
     // given
     final var log = new Log();

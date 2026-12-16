@@ -79,6 +79,10 @@ public final class RetentionSweep {
     return new Pass(logId, clock.instant().minus(grace)).run();
   }
 
+  /**
+   * A nonempty {@code brokenBackups} means the whole pass skipped deletion. Alert on this result:
+   * missing manifests or log gaps must be investigated before discarding potential recovery data.
+   */
   public record Result(
       int segments,
       int snapshots,
@@ -254,25 +258,14 @@ public final class RetentionSweep {
     }
 
     private int planSnapshots(final List<ArchivedSnapshot> complete, final UUID current) {
-      final var active = onLineage(current);
-      final var newest = complete.stream().filter(s -> active.test(s.manifest())).findFirst();
-      if (newest.isEmpty()) {
-        oldestNeededIndex = 1;
-      } else {
-        // Protect the old snapshot and its log until the superseding manifest has aged.
-        if (newest.get().lastModified().isAfter(cutoff)) {
-          oldestNeededIndex = 1;
-          return 0;
-        }
-        retainAnchor(current, newest.get().manifest());
-      }
+      final boolean hasAnchor = retainActiveSnapshots(complete, current);
       int count = 0;
       for (final var snapshot : complete) {
         final var manifest = snapshot.manifest();
         if (retained.contains(manifest.snapshotId()) || snapshot.lastModified().isAfter(cutoff)) {
           continue;
         }
-        if (newest.isPresent()
+        if (hasAnchor
             || manifest
                 .historyId()
                 .filter(id -> !live.contains(id) && !recent.contains(id))
@@ -286,16 +279,36 @@ public final class RetentionSweep {
       return count;
     }
 
-    private void retainAnchor(final UUID current, final SnapshotManifest anchor) {
-      retained.add(anchor.snapshotId());
-      starts.merge(current, anchor.index() + 1, Math::min);
+    private boolean retainActiveSnapshots(
+        final List<ArchivedSnapshot> complete, final UUID current) {
+      final var active = onLineage(current);
+      long position = legacyStart;
+      // Newest first: uploads can outpace grace. The first aged snapshot proves supersession;
+      // it and every newer candidate must still support exporter recovery.
+      for (final var snapshot : complete) {
+        final var manifest = snapshot.manifest();
+        if (!active.test(manifest)) {
+          continue;
+        }
+        position = Math.min(position, exportStart(manifest));
+        if (!snapshot.lastModified().isAfter(cutoff)) {
+          retained.add(manifest.snapshotId());
+          starts.merge(current, manifest.index() + 1, Math::min);
+          retainLog(current, position);
+          return true;
+        }
+      }
+      oldestNeededIndex = 1;
+      return false;
+    }
+
+    private void retainLog(final UUID current, final long activeStart) {
       for (final var entry : starts.entrySet()) {
         if (oldestNeededIndex == 1) {
           return;
         }
         final UUID history = entry.getKey();
-        final long position =
-            history.equals(current) ? Math.min(legacyStart, exportStart(anchor)) : legacyStart;
+        final long position = history.equals(current) ? activeStart : legacyStart;
         oldestNeededIndex =
             Math.min(oldestNeededIndex, rewind(history, position, entry.getValue()));
       }

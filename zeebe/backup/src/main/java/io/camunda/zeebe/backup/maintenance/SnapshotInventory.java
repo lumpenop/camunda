@@ -43,12 +43,7 @@ final class SnapshotInventory extends ForwardingObjectStore {
   List<ArchivedSnapshot> load() {
     final var complete = new SnapshotArchive(this).listComplete(logId);
     for (final var snapshot : complete) {
-      final var manifest = snapshot.manifest();
-      final var key = logId.snapshotManifestKey(manifest.snapshotId());
-      if (FileBasedSnapshotId.ofFileName(manifest.snapshotId()) instanceof final Parsed parsed
-          && parsed.snapshotId().getIndex() != manifest.index()) {
-        throw new IllegalStateException("Snapshot index does not match its key: " + key);
-      }
+      final var key = logId.snapshotManifestKey(snapshot.manifest().snapshotId());
       if (!manifests.remove(key)) {
         throw new IllegalStateException("Snapshot manifest does not match its key: " + key);
       }
