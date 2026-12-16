@@ -47,7 +47,9 @@ CHECKS = [
      "the change destructures a test modifier"),
 ]
 CONFIGURE = re.compile(r"\bconfigure\s*\(")
-RETRIES = re.compile(r"(?<![.\w$])retries\s*[:,}]")
+# A key named retries: bare, quoted, or a literal computed key, which
+# normalise() has already turned into ".retries" after "{" or ",".
+RETRIES = re.compile(r"(?:(?<![.\w$])(['\"`]?)retries\1|[{,]\s*\.retries)\s*[:,}]")
 
 
 def strip_comments(text):
@@ -95,38 +97,47 @@ def normalise(text):
 
 
 def added_runs(patch):
+    """Runs of added lines, and per file whether a hunk calls configure(.
+
+    A `retries` key added inside a configure({...}) block whose opening line
+    is unchanged has the call only on a context line, so context counts.
+    """
     runs, cur, in_hunk = [], [], False
+    configure_files, path = set(), None
     # Only "\n" ends a diff line; splitlines() would also break on \v, \f
     # and others, cutting an added line before its modifier.
     for line in patch.split("\n"):
         if line.startswith("diff --git "):
             in_hunk = False
+            path = line
         elif line.startswith("@@ "):
             in_hunk = True
             if cur:
-                runs.append(cur)
+                runs.append((path, cur))
                 cur = []
             continue
+        if in_hunk and line[:1] in (" ", "+", "-") and CONFIGURE.search(normalise(line[1:])):
+            configure_files.add(path)
         if in_hunk and line.startswith("+"):
             cur.append(line[1:])
             continue
         if cur:
-            runs.append(cur)
+            runs.append((path, cur))
             cur = []
     if cur:
-        runs.append(cur)
-    return runs
+        runs.append((path, cur))
+    return runs, configure_files
 
 
 def main():
     if len(sys.argv) != 3 or sys.argv[2] not in ("forbid", "skip"):
         sys.exit("usage: oc-agent-test-modifier-scan.py <patch> <forbid|skip>")
     with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
-        runs = added_runs(f.read())
+        runs, configure_files = added_runs(f.read())
 
     line_skips = norm_skips = 0
-    configure = retries = False
-    for run in runs:
+    retries_files = set()
+    for path, run in runs:
         line_skips += sum(len(LINE_SKIP.findall(line)) for line in run)
         # \r, U+2028 and U+2029 end a line in JavaScript.
         raw = re.sub("[\r\u2028\u2029]", "\n", "\n".join(run))
@@ -136,11 +147,13 @@ def main():
                 if pattern.search(text):
                     print(reason)
                     sys.exit(1)
-            configure |= bool(CONFIGURE.search(text))
-            retries |= bool(RETRIES.search(text))
+            if CONFIGURE.search(text):
+                configure_files.add(path)
+            if RETRIES.search(text):
+                retries_files.add(path)
         norm_skips += max(len(LINE_SKIP.findall(t)) for t in variants)
 
-    if configure and retries:
+    if configure_files & retries_files:
         print("the change sets Playwright retries")
         sys.exit(1)
     if sys.argv[2] == "forbid" and norm_skips:
