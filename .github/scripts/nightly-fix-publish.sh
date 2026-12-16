@@ -340,22 +340,27 @@ if [ "${#skip_ids[@]}" -gt 0 ]; then
   git -C "$repo" checkout -q -b "$branch"
   mapfile -t applied < <(apply_changes skip "${skip_ids[@]}")
   if [ "${#applied[@]}" -gt 0 ] && git_push "HEAD:refs/heads/${branch}" >&2; then
-    issues=$(for b in "${!bug_number[@]}"; do echo "${bug_ref[$b]}"; done | sort -u | paste -sd ' ' -)
+    # Only the bugs a published skip change names: a dropped change skipped nothing.
+    mapfile -t skip_bugs < <(for id in "${applied[@]}"; do
+      grep -oE '\{\{BUG(_URL)?:[a-z0-9-]+\}\}' "${out_dir}/changes/${id}.patch" | sed -E 's/.*:([a-z0-9-]+)\}\}/\1/'
+    done | sort -u)
+    issues=$(for b in "${skip_bugs[@]}"; do echo "${bug_ref[$b]}"; done | sort -u | paste -sd ' ' -)
     title="test: skip nightly ${VERSION} tests pending bug ${issues%% *}"
     { printf 'Skips tests that fail on `%s` because of a confirmed product bug, written by the nightly fix agent. Each skip names its issue; remove it when the issue is closed.\n\n' "$TARGET_REF"
       for id in "${applied[@]}"; do change_md "$id"; done
       printf '## Runs\n\n'; runs_md
       printf '\n## Related issues\n\n'
-      for b in "${!bug_number[@]}"; do echo "relates to ${bug_ref[$b]}"; done | sort -u
+      for b in "${skip_bugs[@]}"; do echo "relates to ${bug_ref[$b]}"; done | sort -u
       # The release-notes gate reads only camunda/camunda issues.
-      if ! grep -q '^#' <<< "$(printf '%s\n' "${bug_ref[@]}")"; then
+      if ! grep -q '^#' <<< "$(for b in "${skip_bugs[@]}"; do echo "${bug_ref[$b]}"; done)"; then
         echo "- [x] This PR does not need a linked issue (no tracked issue, or it is tracked in another repository)"
       fi; } > "${work}/pr.md"
     if number=$(open_pr "$branch" "$title" "${work}/pr.md"); then
       add prs "$(jq -cn --argjson n "$number" --arg b "$branch" --arg repo "$REPO" \
-        --argjson ids "$(printf '%s\n' "${applied[@]}" | jq -R . | jq -sc .)" --slurpfile m "$meta" '
+        --argjson ids "$(printf '%s\n' "${applied[@]}" | jq -R . | jq -sc .)" --slurpfile m "$meta" \
+        --argjson bugs "$(printf '%s\n' "${skip_bugs[@]}" | jq -R . | jq -sc 'map(select(. != ""))')" '
         {number: $n, url: "https://github.com/\($repo)/pull/\($n)", owner: "camunda", repo: "camunda",
-         branch: $b, kind: "skip", verify: "skipped", reused: false, changes: $ids,
+         branch: $b, kind: "skip", verify: "skipped", reused: false, changes: $ids, bugs: $bugs,
          tests_fixed: [$m[0].changes[] | select(.id as $i | $ids | index($i)) | (.tests // [])[]]}')"
     fi
   elif [ "${#applied[@]}" -gt 0 ]; then

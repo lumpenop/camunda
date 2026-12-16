@@ -503,9 +503,11 @@ jobs:
             | ([($a.changes // [])[] | select(type == "object" and .kind == "fix") | .id] ) as $fixes
             | {
                 prs: ($p.prs // []),
-                # A bug counts as skipped only when the skip PR was opened.
-                product_bugs: [($p.product_bugs // [])[]
-                  | if any(($p.prs // [])[]; .kind == "skip") then . else .skipped_tests = [] end],
+                # A bug counts as skipped only when an opened skip PR carries a
+                # change that names it.
+                product_bugs: ([($p.prs // [])[] | select(.kind == "skip") | (.bugs // [])[]] as $skipped
+                  | [($p.product_bugs // [])[]
+                     | if (.id as $i | $skipped | index($i)) then . else .skipped_tests = [] end]),
                 proposals: ($p.proposals // []),
                 dropped: ($p.dropped // []),
                 routing: ($a.routing // []),
