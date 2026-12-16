@@ -92,6 +92,18 @@ statuses() {
     || jq -cn --argjson tests "$tests_json" '[$tests[] | {key: "\(.file)::\(.test_name)", value: "missing"}] | from_entries'
 }
 
+# Every failed run in the last report, named by file, title path and project.
+# The suite's teardown projects run in full whatever the filter, so a run
+# also covers tests the change does not name.
+failures() {
+  jq -c '
+    def walk(titles): (.specs[]? as $sp | $sp.tests[]? | select(.status != "skipped")
+                       | select(.status == "unexpected" or (.expectedStatus // "passed") != "passed")
+                       | "\($sp.file) › \((titles + [$sp.title]) | join(" › ")) [\(.projectName // "")]"),
+                      (.suites[]? as $c | $c | walk(titles + [$c.title]));
+    [.suites[]? as $s | $s | walk([])] | unique' "${suite}/json-report/results.json" 2>/dev/null || echo '[]'
+}
+
 run_family() {
   local tests_json="$1" files=() pattern projects=() v2_stateless=false
   mapfile -t files < <(jq -r '[.[].file] | unique[]' <<< "$tests_json")
@@ -103,21 +115,26 @@ run_family() {
     *) projects=(--project=chromium --project=chromium-subset) ;;
   esac
   rm -rf "${suite}/json-report"
+  local rc=0
   (cd "$suite" && V2_STATELESS_TESTS="$v2_stateless" npx playwright test "${projects[@]}" \
-     --grep "$pattern" --forbid-only "${files[@]}") || true
+     --grep "$pattern" --forbid-only "${files[@]}") || rc=$?
+  return "$rc"
 }
 
 # Runs each family of the given tests in its own invocation and prints the
-# merged statuses.
+# merged statuses of the named tests, plus "__failed__" (every failed run) and
+# "__rc__" (the highest Playwright exit status) for the whole invocation.
 run_tests() {
-  local tests_json merged='{}' family part
+  local tests_json merged='{"__failed__": [], "__rc__": 0}' family part rc
   # One invocation selects one set of projects: request validation, API or e2e.
   tests_json=$(jq -c 'map(. + {family: (if (.file | startswith("v2-stateless-tests/")) then "stateless"
                                         elif .type == "api" then "api" else "e2e" end)})' <<< "$1")
   for family in $(jq -r '[.[].family] | unique[]' <<< "$tests_json"); do
     part=$(jq -c --arg f "$family" '[.[] | select(.family == $f)]' <<< "$tests_json")
-    run_family "$part" >&2
-    merged=$(jq -c --argjson a "$merged" --argjson b "$(statuses "$part")" -n '$a + $b')
+    rc=0
+    run_family "$part" >&2 || rc=$?
+    merged=$(jq -c --argjson a "$merged" --argjson b "$(statuses "$part")" --argjson f "$(failures)" \
+      --argjson rc "$rc" -n '$a + $b | .__failed__ = ($a.__failed__ + $f) | .__rc__ = ([$a.__rc__, $rc] | max)')
   done
   echo "$merged"
 }
@@ -172,6 +189,16 @@ for group in "${groups[@]}"; do
     red=$(jq -r --argjson s "$after" '[.[] | select($s["\(.file)::\(.test_name)"] != "passed")
       | "\(.file) › \(.test_name): \($s["\(.file)::\(.test_name)"])"] | join("; ")' <<< "$tests")
     [ -z "$red" ] || failed_after[$id]="${failed_after[$id]:+${failed_after[$id]}; }${red}"
+    # A test the change does not name may fail too, in a teardown project or
+    # through a shared helper: any failure the base did not have counts, and so
+    # does a failed run with no failed test (a crash or a global error).
+    broke=$(jq -rn --argjson a "$after" --argjson b "$base" '
+      ($a.__failed__ - $b.__failed__) | .[0:5] | join("; ")')
+    if [ -n "$broke" ]; then
+      failed_after[$id]="${failed_after[$id]:+${failed_after[$id]}; }new failures with the change: ${broke}"
+    elif [ "$(jq -r '.__rc__' <<< "$after")" != 0 ] && [ "$(jq -r '.__failed__ | length' <<< "$after")" -eq 0 ]; then
+      failed_after[$id]="${failed_after[$id]:+${failed_after[$id]}; }the run with the change failed without a failed test"
+    fi
   done
   reset_base
   (cd "$suite" && ./scripts/stop-verify-env.sh) || true
