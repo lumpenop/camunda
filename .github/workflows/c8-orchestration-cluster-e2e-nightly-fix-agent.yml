@@ -339,7 +339,8 @@ jobs:
           /tmp/fix-meta.json; the workflow then verifies every fix change against a live environment
           and publishes the changes, files the product-bug issues and opens the PRs. Read files with the
           Read tool; run any read-only command through agent-ro (agent-ro jq ..., agent-ro git log ...,
-          agent-ro unzip -p ...) and type-check and lint with agent-lint, as the manual describes. A
+          agent-ro unzip -p ...), make branches and commits with agent-git (agent-git switch -c ...,
+          agent-git add ..., agent-git commit -m ...), and type-check and lint with agent-lint, as the manual describes. A
           denied tool call is final, not something to work around.
 
           Your deadline is unix epoch ${deadline_epoch}. Checkpoint /tmp/fix-meta.json as you go.
@@ -360,9 +361,11 @@ jobs:
             "Read(//tmp/nightly-fix-agent-codeowners)"
             "Write(//tmp/fix-meta.json)" "Edit(//tmp/fix-meta.json)"
             "Bash(agent-ro:*)"
-            "Bash(git branch:*)" "Bash(git switch:*)" "Bash(git add:*)" "Bash(git commit:*)"
-            "Bash(git restore:*)" "Bash(date:*)" "Bash(cd:*)"
+            "Bash(agent-git:*)" "Bash(date:*)" "Bash(cd:*)"
           )
+          # Git runs what its config names, and the agent's commits run as the
+          # runner user, so .git/ stays out of reach even in workflow mode.
+          denied=("Edit(/${WS_DIR}/.git/**)" "Write(/${WS_DIR}/.git/**)")
           if [ "$MODE" = "tests" ]; then
             # json-body-assertions/ is generated and its generator fetches the API spec,
             # so the agent neither edits nor regenerates it.
@@ -388,6 +391,7 @@ jobs:
               --permission-mode dontAsk \
               --strict-mcp-config \
               --allowedTools "${allowed[@]}" \
+              --disallowedTools "${denied[@]}" \
               > /tmp/nightly-fix-agent-output.md 2>&1 \
             || echo "::warning::the agent exited non-zero or hit its deadline"
 
@@ -403,6 +407,10 @@ jobs:
           out="$RUNNER_TEMP/agent-output"
           mkdir -p "$out/changes"
           jq -e 'type == "object"' /tmp/fix-meta.json >/dev/null 2>&1 || echo '{}' > /tmp/fix-meta.json
+          # The git calls below run as the runner user: refuse if the agent got
+          # the workspace's git config changed, and read no other config.
+          agent-git --verify || { echo "::error::the workspace git config changed during the agent run"; exit 1; }
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           cp /tmp/fix-meta.json "$out/fix-meta.json"
           jq -r '(.changes // [])[] | select(type == "object") | "\(.id // "")\t\(.branch // "")"' /tmp/fix-meta.json \
             | while IFS=$'\t' read -r id branch; do
@@ -414,8 +422,9 @@ jobs:
                   echo "::warning::change ${id} names ${branch}, which does not exist"
                   continue
                 fi
-                git -C "$WS_DIR" diff --binary "$BASE_SHA" "refs/heads/${branch}" > "$out/changes/${id}.patch"
-                echo "${id}: $(git -C "$WS_DIR" diff --shortstat "$BASE_SHA" "refs/heads/${branch}")"
+                git -C "$WS_DIR" diff --binary --no-ext-diff --no-textconv "$BASE_SHA" "refs/heads/${branch}" \
+                  > "$out/changes/${id}.patch"
+                echo "${id}: $(git -C "$WS_DIR" diff --shortstat --no-ext-diff "$BASE_SHA" "refs/heads/${branch}")"
               done
 
       # The artifact is public, so a credential in it must stop the upload here,
