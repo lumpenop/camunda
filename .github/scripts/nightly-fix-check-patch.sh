@@ -51,14 +51,10 @@ grep -qE '^(GIT binary patch|Binary files .* differ$)' "$patch" && refuse "the c
 # Added lines are read from the hunks: a header ends at the first @@, so a
 # source line starting with "++ " is not mistaken for a "+++ b/" header.
 added=$(awk '/^diff --git /{h=0} /^@@ /{h=1; next} h && /^\+/' "$patch")
-if grep -qE 'configure\([^)]*retries' <<< "$added" \
-   || { grep -qE 'configure\(' <<< "$added" && grep -qE '^\+\s*retries\s*:' <<< "$added"; }; then
-  refuse "the change sets Playwright retries"
-fi
-# test.fail() turns a still-failing test into an "expected" result, and the
-# testInfo forms skip or invert a test from inside its body.
-if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(fixme|only|fail)\b|\b(testInfo|info\(\))\.(skip|fixme|fail)\b' <<< "$added"; then
-  refuse "the change adds test.fixme, test.fail, .only or a testInfo skip"
+scan_mode=forbid
+[ "$kind" = skip ] && scan_mode=skip
+if ! reason=$(python3 "$(dirname "$0")/oc-agent-test-modifier-scan.py" "$patch" "$scan_mode"); then
+  refuse "${reason:-the test modifier scan failed}"
 fi
 
 skips=$(grep -cE '\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b' <<< "$added" || true)

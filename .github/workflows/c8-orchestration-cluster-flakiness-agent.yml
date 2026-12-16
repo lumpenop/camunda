@@ -467,6 +467,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/agent-output-secret-scan.sh
             .github/scripts/oc-agent-eslint.sh
+            .github/scripts/oc-agent-test-modifier-scan.py
           sparse-checkout-cone-mode: false
 
       - name: Download the patch
@@ -498,24 +499,12 @@ jobs:
               fi
             done
           done
-          added=$(awk '/^diff --git /{h=0} /^@@ /{h=1; next} h && /^\+/' "$patch")
-          # Any modifier chain: test.only, test.describe.serial.only, describe.parallel.skip, ...
-          # test.fail() and the testInfo forms hide a failure or skip from the body.
-          if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(skip|fixme|only|fail)\b|\b(testInfo|info\(\))\.(skip|fixme|fail)\b' <<< "$added"; then
-            echo "::error::the patch adds test.skip, test.fixme, test.fail, .only or a testInfo skip"
+          if ! reason=$(python3 .agent-tooling/.github/scripts/oc-agent-test-modifier-scan.py "$patch" forbid); then
+            echo "::error::${reason:-the test modifier scan failed}"
             exit 1
           fi
           if grep -qE '^(new file|new|old) mode 120000' "$patch"; then
             echo "::error::the patch adds a symlink"
-            exit 1
-          fi
-          # Playwright retries can only come from test.describe.configure here,
-          # the config files being outside the allowlist. A bare `retries:` is
-          # not enough to reject: Zeebe job payloads carry that field too.
-          if grep -qE 'configure\([^)]*retries' <<< "$added" \
-              || { grep -qE 'configure\(' <<< "$added" \
-                   && grep -qE '^\+\s*retries\s*:' <<< "$added"; }; then
-            echo "::error::the patch sets Playwright retries"
             exit 1
           fi
           git apply --index "$patch"

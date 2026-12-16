@@ -409,6 +409,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/oc-flakiness
             .github/scripts/agent-output-secret-scan.sh
+            .github/scripts/oc-agent-test-modifier-scan.py
             .github/actions
             .ci/scripts/ci/observe-build-status
 
@@ -507,16 +508,10 @@ jobs:
               fi
             done
           done
-          added=$(awk '/^diff --git /{h=0} /^@@ /{h=1; next} h && /^\+/' "$patch")
-          # Any modifier chain: test.only, describe.parallel.skip, ... test.fail()
-          # and the testInfo forms hide a failure or skip the test from its body,
-          # and the round runs no test that would notice.
-          if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(skip|fixme|only|fail)\b|\b(testInfo|info\(\))\.(skip|fixme|fail)\b' <<< "$added"; then
-            fail "the round adds test.skip, test.fixme, test.fail, .only or a testInfo skip"
-          fi
-          if grep -qE 'configure\([^)]*retries' <<< "$added" \
-             || { grep -qE 'configure\(' <<< "$added" && grep -qE '^\+\s*retries\s*:' <<< "$added"; }; then
-            fail "the round sets Playwright retries"
+          # The round runs no test that would notice a skipped, inverted or
+          # retried test.
+          if ! reason=$(python3 "$GITHUB_WORKSPACE/.github/scripts/oc-agent-test-modifier-scan.py" "$patch" forbid); then
+            fail "${reason:-the test modifier scan failed}"
           fi
           if grep -qE '^(new file|new|old) mode 120000' "$patch"; then
             fail "the round adds a symlink"

@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Refuse agent patches that skip, invert or retry Playwright tests.
+
+Usage: oc-agent-test-modifier-scan.py <patch> <forbid|skip>
+
+  forbid  no test.skip may be added (fix, flakiness and review changes)
+  skip    test.skip may be added (product-bug skip changes), but only in a
+          form the caller's line-based annotation check can see
+
+Reads only the added lines of each hunk. Each run of consecutive added lines
+is contiguous in the file, so the run is normalised as one text: whitespace,
+newlines and comments between a member access's parts are dropped, optional
+chaining and literal bracket access become plain dots. The patterns run on
+the run both with and without comments removed, so a mistaken comment strip
+can only add a refusal, never hide one. A lexical scan cannot follow every
+alias; forms it cannot judge (computed access, re-binding test objects) are
+refused instead of being guessed at.
+
+Prints the reason and exits 1 on a refusal; exits 0 silently otherwise.
+"""
+
+import re
+import sys
+
+NAMES = r"test|it|describe"
+OBJ = r"(?:" + NAMES + r")"
+CHAIN = r"(?:\.[A-Za-z_$][\w$]*)*"
+LINE_SKIP = re.compile(r"\b" + OBJ + CHAIN + r"\.skip\b")
+
+CHECKS = [
+    (re.compile(r"\b" + OBJ + CHAIN + r"\.(?:fixme|only|fail)\b"),
+     "the change adds test.fixme, test.fail or .only"),
+    (re.compile(r"\b(?:testInfo|info\(\))\.(?:skip|fixme|fail)\b"),
+     "the change adds a testInfo skip, fixme or fail"),
+    (re.compile(r"\b(?:" + NAMES + r"|testInfo)(?:\.(?:describe|parallel|serial))*\["),
+     "the change uses computed member access on a test object"),
+    (re.compile(r"(?:^|\n)\s*\.(?:skip|fixme|only|fail)\b"),
+     "the change adds a test modifier whose object is on an unchanged line"),
+    (re.compile(r"(?:^|\n)\s*\[\s*[A-Za-z_$][\w$]*\s*\]\s*\("),
+     "the change adds a computed call whose object is on an unchanged line"),
+    (re.compile(r"=\s*\(?\s*(?:" + NAMES + r"|testInfo)\s*\)?\s*(?:;|,|\)|\n|$)"),
+     "the change re-binds a test object to another name"),
+    (re.compile(r"\{[^{}]*\b(?:skip|fixme|only|fail)\b[^{}]*\}\s*=\s*\(?\s*(?:"
+                + NAMES + r"|testInfo)\b"),
+     "the change destructures a test modifier"),
+]
+CONFIGURE = re.compile(r"\bconfigure\s*\(")
+RETRIES = re.compile(r"(?<![.\w$])retries\s*[:,}]")
+
+
+def strip_comments(text):
+    """Drop // and /* */ comments, leaving string and template contents."""
+    out, i, n = [], 0, len(text)
+    quote = None
+    while i < n:
+        c = text[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == quote or (c == "\n" and quote != "`"):
+                quote = None
+            i += 1
+            continue
+        if c in "'\"`":
+            quote = c
+            out.append(c)
+            i += 1
+            continue
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            out.append(" ")
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def normalise(text):
+    text = re.sub(r"\[\s*(['\"`])([A-Za-z_$][\w$]*)\1\s*\]", r".\2", text)
+    text = re.sub(r"\(\s*(" + NAMES + r"|testInfo)\s*(?:as\s+\w+\s*)?\)", r"\1", text)
+    text = re.sub(r"\s*(?:\?\.|!\.|\.)\s*", ".", text)
+    text = re.sub(r"\.\s*\[", "[", text)
+    text = re.sub(r"(\w)\s+\[", r"\1[", text)
+    return text
+
+
+def added_runs(patch):
+    runs, cur, in_hunk = [], [], False
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@ "):
+            in_hunk = True
+            if cur:
+                runs.append(cur)
+                cur = []
+            continue
+        if in_hunk and line.startswith("+"):
+            cur.append(line[1:])
+            continue
+        if cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[2] not in ("forbid", "skip"):
+        sys.exit("usage: oc-agent-test-modifier-scan.py <patch> <forbid|skip>")
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        runs = added_runs(f.read())
+
+    line_skips = norm_skips = 0
+    configure = retries = False
+    for run in runs:
+        line_skips += sum(len(LINE_SKIP.findall(line)) for line in run)
+        raw = "\n".join(run)
+        variants = [normalise(raw), normalise(strip_comments(raw))]
+        for text in variants:
+            for pattern, reason in CHECKS:
+                if pattern.search(text):
+                    print(reason)
+                    sys.exit(1)
+            configure |= bool(CONFIGURE.search(text))
+            retries |= bool(RETRIES.search(text))
+        norm_skips += max(len(LINE_SKIP.findall(t)) for t in variants)
+
+    if configure and retries:
+        print("the change sets Playwright retries")
+        sys.exit(1)
+    if sys.argv[2] == "forbid" and norm_skips:
+        print("the change adds test.skip")
+        sys.exit(1)
+    if norm_skips != line_skips:
+        print("the change splits a test.skip across lines or comments")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
