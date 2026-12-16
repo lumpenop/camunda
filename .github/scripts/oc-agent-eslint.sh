@@ -23,7 +23,9 @@ fi
 [ "$#" -gt 0 ] || { echo "usage: oc-agent-eslint.sh [--fix] <file>..." >&2; exit 2; }
 
 for f in "$@"; do
-  if perl -0ne 'exit(m{/\*\s*eslint\s}s ? 0 : 1)' -- "$f"; then
+  # Any non-alphanumeric bytes may sit between /* and eslint: ESLint trims
+  # Unicode whitespace (U+FEFF, U+00A0, ...) there, which a \s match misses.
+  if perl -0ne 'exit(m{/\*[^A-Za-z0-9]*eslint(?![-\w])}s ? 0 : 1)' -- "$f"; then
     echo "oc-agent-eslint: refused ${f}: it configures eslint rules inline (/* eslint ... */)" >&2
     exit 1
   fi

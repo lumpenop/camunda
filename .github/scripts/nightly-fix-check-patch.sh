@@ -77,18 +77,27 @@ case "$kind" in
       fi
       prev="$line"
     done < "$patch"
-    # Any other change rides along unverified, because a skip is never run.
-    others=$(grep -vE '^\+\s*(// Skipped due to bug .*|.*\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b.*)$' <<< "$added" || true)
-    if grep -qE '^\+' <<< "$others"; then
-      refuse "a skip change may only add skip annotations and test.skip lines"
-    fi
-    grep -qE '^(deleted file mode|rename from|copy from) ' "$patch" \
-      && refuse "a skip change may not delete, rename or copy a file"
-    # A removed line is allowed only as the line its test.skip replaces, e.g.
-    # test('x', ...) -> test.skip('x', ...); each added skip line covers one.
-    mapfile -t unskipped < <(grep -E '^\+.*\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b' "$patch" \
-      | grep -vE '^\+\+\+ ' | sed -E 's/^\+//; s/\.skip\b//')
+    # Any other change rides along unverified, because a skip is never run, so
+    # an added line is either the annotation or a test declaration turned into
+    # test.skip, and nothing else may share that line.
+    decl='(test|it|describe)(\.[A-Za-z]+)*'
     while IFS= read -r line; do
+      [[ "$line" =~ ^\+ ]] || continue
+      grep -qE "$annotation" <<< "$line" && continue
+      grep -qE "^\+\s*${decl}\.skip\(" <<< "$line" \
+        || refuse "a skip change may only add skip annotations and test.skip declarations"
+      [ "$(grep -oE '\.skip\b' <<< "$line" | wc -l)" -eq 1 ] \
+        || refuse "a test.skip line names .skip more than once"
+    done <<< "$added"
+    grep -qE '^(deleted file mode|rename from|copy from|new file mode) ' "$patch" \
+      && refuse "a skip change may not add, delete, rename or copy a file"
+    # Each test.skip line must replace the same declaration without .skip, e.g.
+    # test('x', ...) -> test.skip('x', ...), one removed line per added skip.
+    mapfile -t unskipped < <(grep -E "^\+\s*${decl}\.skip\(" <<< "$added" \
+      | sed -E 's/^\+//; s/\.skip\(/(/')
+    while IFS= read -r line; do
+      grep -qE "^\s*${decl}\(" <<< "$line" \
+        || refuse "a skip change removes a line that is not a test declaration: ${line:0:120}"
       found=""
       for i in "${!unskipped[@]}"; do
         if [ "${unskipped[$i]}" = "$line" ]; then
@@ -99,6 +108,8 @@ case "$kind" in
       done
       [ -n "$found" ] || refuse "a skip change removes a line that is not replaced by its test.skip: ${line:0:120}"
     done < <(grep -E '^-' "$patch" | grep -vE '^--- (a/|/dev/null)' | sed -E 's/^-//')
+    [ "${#unskipped[@]}" -eq 0 ] \
+      || refuse "a test.skip line does not replace an existing test declaration"
     ;;
   *)
     refuse "unknown change kind '${kind}'"
