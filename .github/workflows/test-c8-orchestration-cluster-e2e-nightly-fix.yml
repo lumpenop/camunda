@@ -326,6 +326,7 @@ jobs:
         if: false
         run: |
           set -euo pipefail
+          export OPEN_BUGS="$RUNNER_TEMP/inputs/open-bugs.json"
           verify="$RUNNER_TEMP/verify/verify.json"
           mkdir -p "$(dirname "$verify")"
           [ -f "$verify" ] || echo '{}' > "$verify"
@@ -349,7 +350,7 @@ jobs:
             echo "review_branch=$(jq -r '.prs[0].branch // ""' "$result")"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Verify PRs and patch body with definition of done
+      - name: Add the definition of done to the PR body
         if: false
         run: |
           set -euo pipefail
@@ -357,112 +358,21 @@ jobs:
             echo "No publish-result.json produced — nothing to patch."
             exit 0
           fi
-
-          count=$(jq '.prs | length' /tmp/publish-result.json)
-          category=$(jq -r '.category // ""' /tmp/publish-result.json 2>/dev/null || echo "")
-          if [ "$count" -eq 0 ]; then
+          if [ "$(jq '.prs | length' /tmp/publish-result.json)" -eq 0 ]; then
             echo "No PRs were opened — nothing to patch."
-            if [ "$category" = "not-determined" ]; then
+            if [ "$(jq -r '.category // ""' /tmp/publish-result.json)" = "not-determined" ]; then
               echo "::warning::Fix agent could not determine a fix (category: not-determined)"
             fi
             exit 0
           fi
 
-          # The orchestration-cluster suite runs automatically as a non-blocking
-          # PR check (team-test-automation#188) on branches that carry the PR
-          # check workflow, but only for PRs that change a non-Markdown suite
-          # file (its paths filter). Where both hold, that check validates the
-          # fix and a manually triggered on-demand run is redundant. Otherwise
-          # (e.g. stable/8.7, or a fix that only touches a workflow), keep
-          # dispatching the on-demand run as the fix's automatic suite signal.
-          if gh api "repos/${REPO}/contents/.github/workflows/c8-orchestration-cluster-e2e-tests-pr.yml?ref=${TARGET_REF}" \
-               --silent >/dev/null 2>&1; then
-            branch_has_check=true
-            echo "${TARGET_REF} has the automatic suite PR check."
-          else
-            branch_has_check=false
-            echo "${TARGET_REF} has no automatic suite PR check — dispatching the on-demand run."
-          fi
-
-          # Whether the PR check runs for this PR, mirroring its paths filter:
-          # it changes a non-Markdown file under the suite, or one of the suite
-          # check's workflows or scripts. Retried, and "no" when the file list cannot
-          # be read, so an API failure never leaves a fix unverified.
-          pr_runs_suite_check() {
-            local files attempt
-            for attempt in 1 2 3 4; do
-              if files=$(gh pr view "$1" --repo "$REPO" --json files --jq '.files[].path'); then
-                awk '/^qa\/c8-orchestration-cluster-e2e-test-suite\// && !/\.md$/ {found = 1}
-                     /^\.github\/workflows\/c8-orchestration-cluster-e2e-tests-(pr|pr-reusable|reusable)\.yml$/ {found = 1}
-                     /^\.github\/scripts\/c8-e2e-suite-(report\.sh|triage\.(mjs|sh)|base-rerun\.sh)$/ {found = 1}
-                     END {exit !found}' <<<"$files"
-                return
-              fi
-              sleep $((2 ** attempt))
-            done
-            echo "::warning::Could not list the files of PR #$1 — dispatching the on-demand run."
-            return 1
-          }
-
+          # Agent-written test code never runs in a job that holds secrets
+          # before a person has read it: the suite PR check skips agent
+          # branches, and this job does not dispatch the on-demand run.
+          # The reviewer starts that run once the diff looks safe.
           jq -c '.prs[]' /tmp/publish-result.json | while read -r pr_obj; do
-            pr_number=$(echo "$pr_obj" | jq -r '.number')
-            branch=$(echo    "$pr_obj" | jq -r '.branch // empty')
-            on_demand_run_url=""
-
-            has_auto_check=false
-            if [ "$branch_has_check" = "true" ] && pr_runs_suite_check "$pr_number"; then
-              has_auto_check=true
-              echo "PR #${pr_number} runs the automatic suite PR check — skipping the on-demand dispatch."
-            fi
-
-            # Without the automatic check, dispatch the on-demand run as the
-            # fix's only automatic suite signal (fire-and-forget: we resolve the
-            # run URL for the PR body but do not wait for it to finish).
-            if [ "$has_auto_check" != "true" ]; then
-              if [ -z "$branch" ] || [ "$branch" = "null" ]; then
-                echo "::warning::publish-result.json has null/empty branch for PR #$pr_number — resolving from PR"
-                branch=$(gh pr view "$pr_number" --repo "$REPO" --json headRefName --jq '.headRefName' 2>/dev/null || echo "")
-              fi
-              if [ -n "$branch" ] && [ "$branch" != "null" ]; then
-                echo "Triggering on-demand run for PR #${pr_number} branch ${branch}..."
-                dispatched_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-                # Recent gh versions print the run URL directly; capture it (race-proof,
-                # it is the exact run we triggered). The API does not expose
-                # workflow_dispatch inputs, so we cannot filter by branch input later.
-                trigger_output=$(gh workflow run c8-orchestration-cluster-e2e-tests-on-demand.yml \
-                  --repo "$REPO" -f branch="$branch" 2>&1)
-                dispatch_exit=$?
-                echo "$trigger_output"
-                on_demand_run_url=$(echo "$trigger_output" \
-                  | grep -o 'https://github\.com/[^[:space:]]*/runs/[0-9]*' | head -1 || echo "")
-                # Fallback: older gh versions do not print the URL — poll by creation
-                # time, but only when the dispatch itself succeeded (otherwise the poll
-                # could pick up a different agent's run).
-                if [ -z "$on_demand_run_url" ] && [ "$dispatch_exit" -eq 0 ]; then
-                  for _ in $(seq 1 18); do
-                    sleep 5
-                    run_id=$(gh api "repos/${REPO}/actions/workflows/c8-orchestration-cluster-e2e-tests-on-demand.yml/runs?per_page=10" \
-                      2>/dev/null \
-                      | jq -r --arg t "$dispatched_at" \
-                        '[.workflow_runs[] | select(.created_at >= $t)] | first | .id // ""' \
-                      || echo "")
-                    if [ -n "$run_id" ] && [ "$run_id" != "null" ]; then
-                      on_demand_run_url="https://github.com/${REPO}/actions/runs/${run_id}"
-                      break
-                    fi
-                  done
-                elif [ "$dispatch_exit" -ne 0 ]; then
-                  echo "::warning::on-demand dispatch failed (exit $dispatch_exit) — skipping verification link"
-                fi
-                [ -n "$on_demand_run_url" ] && echo "On-demand run: $on_demand_run_url"
-              fi
-            fi
-
-            # Patch the PR body idempotently. Strip any previously appended
-            # "## Definition of done" or "## On-demand verification runs" section —
-            # only up to the next heading, so a section placed after them survives —
-            # then re-append the definition of done plus, where dispatched, the
-            # on-demand link.
+            pr_number=$(jq -r '.number' <<<"$pr_obj")
+            branch=$(jq -r '.branch // ""' <<<"$pr_obj")
             current_body=$(gh pr view "$pr_number" --repo "$REPO" --json body --jq '.body')
             base_body=$(printf '%s' "$current_body" | awk '
               /^## Definition of done$/          { skip=1; next }
@@ -470,10 +380,10 @@ jobs:
               /^## / { skip=0 }
               !skip { print }
             ' | sed 's/[[:space:]]*$//')
-            new_body="${base_body}"$'\n\n## Definition of done\n- Relevant tests have been run and passed (do not request review before tests finish).\n'
-            if [ -n "$on_demand_run_url" ]; then
-              new_body="${new_body}"$'\n## On-demand verification runs\n'"- ${on_demand_run_url}"$'\n'
-            fi
+            new_body="${base_body}"$'\n\n## Definition of done\n'
+            new_body+=$'- A reviewer has read the diff, then started the suite on this branch:\n'
+            new_body+='  `gh workflow run c8-orchestration-cluster-e2e-tests-on-demand.yml -f branch='"${branch}"'`'$'\n'
+            new_body+=$'- That run passed (do not leave draft before it finishes).\n'
             printf '%s' "$new_body" | gh pr edit "$pr_number" --repo "$REPO" --body-file - || true
           done
 
@@ -767,8 +677,8 @@ jobs:
             echo "PR #${pr_num}: verify=${verify}"
             case "$verify" in
               verified)
+                # Stays a draft: a person reviews the diff before it is ready.
                 gh pr edit "$pr_num" --repo "$REPO" --add-label "verified" --remove-label "unverified" 2>/dev/null || true
-                gh pr ready "$pr_num" --repo "$REPO" 2>/dev/null || true
                 ;;
               unverified)
                 gh pr edit "$pr_num" --repo "$REPO" --add-label "unverified" --remove-label "verified" 2>/dev/null || true
@@ -962,27 +872,33 @@ jobs:
         if: false
         run: |
           set -euo pipefail
+          # Slack reads <...> as mentions and links and & as an escape. The
+          # agent's fields are text: escape them before any is put in a message.
+          if [ -f /tmp/fix-meta.json ]; then
+            jq 'walk(if type == "string" then gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") else . end)' \
+              /tmp/fix-meta.json > /tmp/fix-meta.slack.json || rm -f /tmp/fix-meta.slack.json
+          fi
           prs_json="[]"
           pbugs_json="[]"
           category=""
           verify=""
           note=""
-          if [ -f /tmp/fix-meta.json ]; then
-            prs_json=$(jq -c '.prs // []' /tmp/fix-meta.json 2>/dev/null || echo '[]')
-            category=$(jq -r '.category // ""' /tmp/fix-meta.json 2>/dev/null || echo "")
-            verify=$(jq -r '.verify // ""' /tmp/fix-meta.json 2>/dev/null || echo "")
-            note=$(jq -r '.note // ""' /tmp/fix-meta.json 2>/dev/null || echo "")
+          if [ -f /tmp/fix-meta.slack.json ]; then
+            prs_json=$(jq -c '.prs // []' /tmp/fix-meta.slack.json 2>/dev/null || echo '[]')
+            category=$(jq -r '.category // ""' /tmp/fix-meta.slack.json 2>/dev/null || echo "")
+            verify=$(jq -r '.verify // ""' /tmp/fix-meta.slack.json 2>/dev/null || echo "")
+            note=$(jq -r '.note // ""' /tmp/fix-meta.slack.json 2>/dev/null || echo "")
             # Accept product_bugs (array) and/or a singular product_bug (object).
-            pbugs_json=$(jq -c '(.product_bugs // []) + (if .product_bug then [.product_bug] else [] end)' /tmp/fix-meta.json 2>/dev/null || echo '[]')
+            pbugs_json=$(jq -c '(.product_bugs // []) + (if .product_bug then [.product_bug] else [] end)' /tmp/fix-meta.slack.json 2>/dev/null || echo '[]')
           fi
           pr_count=$(echo "$prs_json" | jq 'length')
           pb_count=$(echo "$pbugs_json" | jq 'length')
-          unaddressed_count=$( [ -f /tmp/fix-meta.json ] && jq '.unaddressed // [] | length' /tmp/fix-meta.json 2>/dev/null || echo 0)
+          unaddressed_count=$( [ -f /tmp/fix-meta.slack.json ] && jq '.unaddressed // [] | length' /tmp/fix-meta.slack.json 2>/dev/null || echo 0)
           # A nonzero pr_count does not prove the product-bug tests were skipped: a
           # dispatch can carry a normal fix PR for one failure and a product bug with
           # no skip for another. Only each bug's own skipped_tests proves its test is
           # out of the run.
-          pb_unskipped=$( [ -f /tmp/fix-meta.json ] && jq '[[(.product_bugs // [])[], (if .product_bug then .product_bug else empty end)][] | select(((.skipped_tests // []) | length) == 0)] | length' /tmp/fix-meta.json 2>/dev/null || echo 0)
+          pb_unskipped=$( [ -f /tmp/fix-meta.slack.json ] && jq '[[(.product_bugs // [])[], (if .product_bug then .product_bug else empty end)][] | select(((.skipped_tests // []) | length) == 0)] | length' /tmp/fix-meta.slack.json 2>/dev/null || echo 0)
 
           # One bullet per outcome, each carrying its findings (issue link, repo,
           # root cause, suspected commit/PR).
@@ -1032,8 +948,8 @@ jobs:
           # The Copilot round already happened on that PR, so say what it left
           # behind: a thread the agent deliberately left open is the only part
           # still waiting on a person.
-          if [ -f /tmp/fix-meta.json ] && [ "$(jq -r 'has("review_round")' /tmp/fix-meta.json)" = "true" ]; then
-            rr=$(jq -c '.review_round' /tmp/fix-meta.json)
+          if [ -f /tmp/fix-meta.slack.json ] && [ "$(jq -r 'has("review_round")' /tmp/fix-meta.slack.json)" = "true" ]; then
+            rr=$(jq -c '.review_round' /tmp/fix-meta.slack.json)
             rr_total=$(echo "$rr" | jq -r '.threads // 0')
             rr_acc=$(echo "$rr" | jq -r '.accepted // 0')
             rr_rej=$(echo "$rr" | jq -r '.rejected // 0')
@@ -1106,7 +1022,7 @@ jobs:
           fi
 
           # Team names only: this names the owner, it does not notify them.
-          if [ -f /tmp/fix-meta.json ]; then
+          if [ -f /tmp/fix-meta.slack.json ]; then
             while IFS= read -r route; do
               [ -n "$route" ] && summary="${summary}"$'\n'"${route}"
             done < <(jq -r '.routing // [] | .[] |
@@ -1116,7 +1032,7 @@ jobs:
                else "owner unresolved (\(.tier // "tier?"))"
                  + (if ((.candidates // []) | length) > 0 then ", candidates: \(.candidates | join(", "))" else "" end) end)
               + (if ((.tests // []) | length) > 0 then " — \(.tests | length) test(s)"
-                 else " — job \(.job // "?")" end)' /tmp/fix-meta.json 2>/dev/null || true)
+                 else " — job \(.job // "?")" end)' /tmp/fix-meta.slack.json 2>/dev/null || true)
           fi
 
           text="${icon} *${VERSION}* fix agent — ${summary}"$'\n'"<${RUN_URL}|Agent run ↗>"

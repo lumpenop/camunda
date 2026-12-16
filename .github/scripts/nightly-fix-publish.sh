@@ -9,7 +9,8 @@
 # authenticate through GIT_PUSH_HEADER. Environment: GH_TOKEN, HELM_GH_TOKEN
 # (issues in camunda/camunda-platform-helm; optional), GIT_PUSH_HEADER, REPO,
 # VERSION, TARGET_REF, BASE_SHA, REUSE_PR, REUSE_BRANCH, RUN_URL,
-# TRIAGE_RUN_URL, NIGHTLY_RUN_URLS.
+# TRIAGE_RUN_URL, NIGHTLY_RUN_URLS, MODE (tests|workflow), OPEN_BUGS (the
+# open-bugs.json the agent was given).
 #
 # Everything the agent wrote is data here: the scripts check each patch, take
 # titles and bodies as text with @-mentions defused, and choose labels from an
@@ -33,10 +34,17 @@ drop() {
   add dropped "$(jq -cn --arg id "$1" --arg r "$2" '{id: $id, reason: $r}')"
 }
 
-# Agent text goes to GitHub only with mentions defused (a zero-width space after
-# the @), so it cannot notify people, and only up to a fixed length.
-defang() { sed 's/@\([A-Za-z0-9_-]\)/@\xe2\x80\x8b\1/g' | head -c "${1:-20000}"; }
+# Agent text goes to GitHub only defused, and only up to a fixed length: a
+# zero-width space after each @ (no notification) and after each # before a
+# digit (no issue reference), and a closing keyword followed by a link is
+# broken, so merging a PR cannot close an issue the agent names.
+defang() {
+  sed -E 's/@([A-Za-z0-9_-])/@\xe2\x80\x8b\1/g; s/#([0-9])/#\xe2\x80\x8b\1/g
+          s/\b([Cc]lose|[Ff]ix|[Rr]esolve)([sd]?|e[sd])(:?[[:space:]]+https?:)/\1\xe2\x80\x8b\2\3/g' | head -c "${1:-20000}"
+}
 one_line() { tr '\n\r\t' '   ' | defang 120 | sed 's/[[:space:]]*$//'; }
+# Verify details carry test titles from the agent's code.
+one_line_long() { tr '\n\r\t' '   ' | defang 1500 | sed 's/[[:space:]]*$//'; }
 field() { jq -r --arg id "$1" "(.changes // [])[] | select(.id == \$id) | $2 // \"\"" "$meta"; }
 
 git -C "$repo" config user.name "qa-processes[bot]"
@@ -129,7 +137,9 @@ for bid in "${bug_ids[@]}"; do
     fi
   else
     reuse=$(jq -r '.reuse_issue // empty | tostring' <<< "$pb")
-    if [[ "$reuse" =~ ^[0-9]+$ ]] \
+    # Only an issue the agent was shown: it cannot attach notes to any other.
+    if [[ "$reuse" =~ ^[0-9]+$ ]] && [ "$bug_repo" = "$REPO" ] \
+       && jq -e --argjson n "$reuse" 'any(.[]; .number == $n)' "$OPEN_BUGS" >/dev/null 2>&1 \
        && [ "$(gh_bug api "repos/${bug_repo}/issues/${reuse}" \
               --jq 'select(.state == "open" and .pull_request == null and any(.labels[]; .name == "kind/bug")) | .number' \
               2>/dev/null)" = "$reuse" ]; then
@@ -197,7 +207,7 @@ apply_changes() {
 change_md() {
   local id="$1" v d
   v=$(jq -r --arg id "$id" '.[$id].verify // "skipped"' "$verify")
-  d=$(jq -r --arg id "$id" '.[$id].detail // ""' "$verify")
+  d=$(jq -r --arg id "$id" '.[$id].detail // ""' "$verify" | one_line_long)
   printf '### %s\n\n' "$(field "$id" .title | one_line)"
   field "$id" .body | defang 8000
   printf '\n\n**Tests:**\n'
@@ -209,8 +219,10 @@ change_md() {
 
 open_pr() {
   local branch="$1" title="$2" body_file="$3" number
+  # Drafts until a person reviews them: no lexical check catches a test made
+  # to pass trivially, and a verify verdict does not either.
   number=$(gh api "repos/${REPO}/pulls" -f "title=${title}" -f "head=${branch}" -f "base=${TARGET_REF}" \
-    -F "body=@${body_file}" --jq .number) || return 1
+    -F draft=true -F "body=@${body_file}" --jq .number) || return 1
   gh api "repos/${REPO}/issues/${number}/labels" -f "labels[]=failing-test-fix" --silent || true
   echo "$number"
 }
@@ -228,10 +240,12 @@ fix_ids=()
 while IFS= read -r id; do
   [[ "$id" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || { drop "$id" "invalid change id"; continue; }
   has_patch "$id" || { drop "$id" "no patch was exported"; continue; }
-  v=$(jq -r --arg id "$id" '.[$id].verify // "skipped"' "$verify")
+  v=$(jq -r --arg id "$id" '.[$id].verify // "missing"' "$verify")
   case "$v" in
+    # A crashed or skipped verify job leaves no verdict: nothing was shown.
+    missing) drop "$id" "the verify job left no verdict for it"; continue ;;
     not-reproduced) drop "$id" "not reproduced on the unmodified base"; continue ;;
-    rejected) drop "$id" "$(jq -r --arg id "$id" '.[$id].detail' "$verify")"; continue ;;
+    rejected) drop "$id" "$(jq -r --arg id "$id" '.[$id].detail' "$verify" | one_line_long)"; continue ;;
   esac
   # Checked again here: the verify job's verdict is not trusted with the token.
   reason=$("$checker" "${out_dir}/changes/${id}.patch" fix) || { drop "$id" "$reason"; continue; }
@@ -287,7 +301,7 @@ if [ "${#fix_ids[@]}" -gt 0 ]; then
         else
           title="test: fix ${#applied[@]} nightly ${VERSION} failures"
         fi
-        { printf 'Fixes for failing orchestration-cluster nightly tests on `%s`, written by the nightly fix agent and verified by the workflow against a fresh environment.\n\n' "$TARGET_REF"
+        { printf 'Fixes for failing orchestration-cluster nightly tests on `%s`, written by the nightly fix agent and checked by the workflow against a fresh environment (each change says how). A person reviews the diff before this leaves draft.\n\n' "$TARGET_REF"
           cat "${work}/changes.md"
           printf '## Runs\n\n'; runs_md
           printf '\n## Related issues\n\n- [x] This PR does not need a linked issue\n'; } > "${work}/pr.md"
@@ -316,7 +330,7 @@ skip_ids=()
 while IFS= read -r id; do
   [[ "$id" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || { drop "$id" "invalid change id"; continue; }
   has_patch "$id" || { drop "$id" "no patch was exported"; continue; }
-  reason=$("$checker" "${out_dir}/changes/${id}.patch" skip) || { drop "$id" "$reason"; continue; }
+  reason=$("$checker" "${out_dir}/changes/${id}.patch" skip "$meta") || { drop "$id" "$reason"; continue; }
   cp "${out_dir}/changes/${id}.patch" "${work}/${id}.patch"
   missing=""
   while IFS= read -r ref; do
@@ -371,16 +385,22 @@ fi
 # Workflow-level fixes may touch any file, workflows included, so they are
 # never pushed: a branch here would run its workflows with this repository's
 # secrets. A person reviews the patch in an issue instead.
-while IFS= read -r id; do
+stray=()
+[ "${MODE:-}" = workflow ] || mapfile -t stray < <(ids_of workflow)
+for id in "${stray[@]}"; do drop "$id" "a workflow change outside a workflow-mode run"; done
+while [ "${MODE:-}" = workflow ] && IFS= read -r id; do
   [[ "$id" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || { drop "$id" "invalid change id"; continue; }
   has_patch "$id" || { drop "$id" "no patch was exported"; continue; }
   marker="nightly-workflow-fix version=${VERSION}"
   { printf 'The nightly fix agent proposes this fix for a failure of the %s nightly that produced no test results. It was not applied: a fix the agent writes outside the test suite is reviewed by a person first. Open a PR with it if it is right.\n\n' "$VERSION"
     printf '### %s\n\n' "$(field "$id" .title | one_line)"
     field "$id" .body | defang 8000
-    printf '\n\n~~~~diff\n'
+    # A fence longer than any run of tildes in the patch, so the patch cannot close it.
+    longest=$(grep -oE '~+' "${out_dir}/changes/${id}.patch" | awk '{ if (length > m) m = length } END { print m + 0 }')
+    fence=$(printf '~%.0s' $(seq 1 $(( longest < 4 ? 4 : longest + 1 ))))
+    printf '\n\n%sdiff\n' "$fence"
     head -c 40000 "${out_dir}/changes/${id}.patch"
-    printf '\n~~~~\n\n'; runs_md
+    printf '\n%s\n\n' "$fence"; runs_md
     printf '\n<!-- %s -->\n' "$marker"; } > "${work}/proposal.md"
   existing=$(gh api -X GET search/issues -f q="\"${marker}\" repo:${REPO} is:issue is:open" \
     --jq '.items[0].number // empty' 2>/dev/null || echo "")
