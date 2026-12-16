@@ -121,7 +121,7 @@ def suite_relative(spec_file, root_dir, suite_dir):
         return spec_file
 
 
-def plan(scope, listing, category):
+def plan(scope, listing, category, suite_dir=None):
     """Return the cell plan: which paths run here, and under which projects.
 
     A candidate lands in one of three buckets: it runs here (listed under a
@@ -142,7 +142,7 @@ def plan(scope, listing, category):
     walk_specs(listing.get("suites", []), found)
     allowed = set(candidates)
     root_dir = (listing.get("config") or {}).get("rootDir") or ""
-    suite_dir = os.getcwd()
+    suite_dir = suite_dir or os.getcwd()
     by_file = {}
     for spec_file, project in found:
         key = spec_file
@@ -191,7 +191,7 @@ def cmd_plan(args):
     scope = load_json(args.scope)
     if scope is None:
         sys.exit(f"::error::cannot read scope file {args.scope}")
-    result = plan(scope, load_json(args.list), args.category)
+    result = plan(scope, load_json(args.list), args.category, getattr(args, "suite_dir", None))
     spec_paths = result["spec_paths"]
 
     by_file = {s["file"]: s for s in scope.get("specs", [])}
@@ -259,6 +259,9 @@ def main():
     planner = sub.add_parser("plan")
     planner.add_argument("--scope", required=True)
     planner.add_argument("--list", required=True)
+    # The suite root the listing ran from, when not the current directory:
+    # oc-agent-playwright lists from its copy of the suite.
+    planner.add_argument("--suite-dir")
     planner.add_argument("--category", required=True, choices=["e2e", "api"])
     planner.add_argument("--cell", default="")
     planner.add_argument("--database", default="es")

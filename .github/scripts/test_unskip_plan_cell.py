@@ -186,6 +186,19 @@ class TestPlan:
         assert result["spec_paths"] == ["tests/operate/dashboard.spec.ts"]
         assert result["projects"] == ["chromium"]
 
+    def test_a_report_listed_from_a_copy_of_the_suite_matches_the_scope_paths(
+        self, tmp_path, monkeypatch
+    ):
+        # The listing runs in the sandbox user's copy of the suite, so its
+        # rootDir is under that copy, not under the checkout the planner runs in.
+        monkeypatch.chdir(tmp_path)
+        copy = tmp_path / "copy"
+        report = listing([("operate/dashboard.spec.ts", "chromium")])
+        report["config"] = {"rootDir": str(copy / "tests")}
+        assert p.plan(SCOPE, report, "e2e")["spec_paths"] == []
+        result = p.plan(SCOPE, report, "e2e", str(copy))
+        assert result["spec_paths"] == ["tests/operate/dashboard.spec.ts"]
+
     def test_nothing_listed_prunes_the_cell(self):
         result = p.plan(SCOPE, listing([]), "e2e")
         assert result["spec_paths"] == []

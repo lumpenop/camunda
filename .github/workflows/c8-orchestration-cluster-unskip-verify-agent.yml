@@ -196,6 +196,7 @@ jobs:
           python3 "$scripts/unskip-plan-cell.py" plan \
             --scope /tmp/scope/unskip-scope.json \
             --list /tmp/pw-list.json \
+            --suite-dir /home/agent/run \
             --category "$CATEGORY" --cell "$CELL" \
             --database "$DATABASE" --tasklist-mode "$TASKLIST_MODE" \
             --out "$OUT/cell-plan.json"
@@ -235,19 +236,15 @@ jobs:
         run: |
           set -uo pipefail
           status=0
-          unskip-run-tests || status=$?
-          mkdir -p "$OUT/baseline" "$RUNNER_TEMP/baseline-report"
+          # An earlier cell may have pushed agent-written repairs to the branch, so
+          # the output stays in a runner-only file, out of the public log.
+          unskip-run-tests > "$RUNNER_TEMP/baseline-run.log" 2>&1 || status=$?
+          mkdir -p "$OUT/baseline"
           # The run directory is the test code's: read it as the agent user, so a
-          # symlink there cannot reach a runner-only file, and drop symlinks from
-          # the copy, since the artifact upload would follow them as the runner.
+          # symlink there cannot reach a runner-only file.
           # shellcheck disable=SC2024 # only the read needs the agent user
           sudo -n -u agent cat /home/agent/run/json-report/results.json > "$OUT/baseline/results.json" 2>/dev/null \
             || rm -f "$OUT/baseline/results.json"
-          for d in html-report test-results; do
-            sudo -n -u agent tar -C /home/agent/run -cf - "$d" 2>/dev/null \
-              | tar -C "$RUNNER_TEMP/baseline-report" -xf - --no-same-owner --no-same-permissions 2>/dev/null || true
-          done
-          find "$RUNNER_TEMP/baseline-report" -type l -delete
           if [ "$status" -eq 0 ]; then
             echo "result=green" >> "$GITHUB_OUTPUT"
           else
@@ -513,15 +510,3 @@ jobs:
           name: unskip-agent-output-${{ inputs.cell }}
           path: ${{ runner.temp }}/agent-output
           retention-days: 14
-
-      # Only the baseline's report is published: it ran the branch before the
-      # agent started. Later runs execute code the agent wrote, and an HTML
-      # report or trace packs its attachments where the secret scan cannot see.
-      - name: Upload Playwright report
-        if: ${{ always() && steps.plan.outputs.run == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: unskip-report-${{ inputs.cell }}
-          path: ${{ runner.temp }}/baseline-report/
-          retention-days: 14
-          if-no-files-found: ignore

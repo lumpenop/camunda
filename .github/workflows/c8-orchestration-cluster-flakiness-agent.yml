@@ -406,14 +406,21 @@ jobs:
             echo "has_patch=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Staged under RUNNER_TEMP, which the sandbox user cannot reach, and only
+      # regular files: the upload follows symlinks the scan skips.
       - name: Wrap the agent output in its artifact folder
         if: always()
         env:
           ARTIFACT: flaky-agent-iter${{ inputs.iteration }}
         run: |
-          mkdir -p "/tmp/agent-artifact/${ARTIFACT}"
-          cp /tmp/flaky-fix-summary.md /tmp/flaky-fix.patch \
-            "/tmp/agent-artifact/${ARTIFACT}/" 2>/dev/null || true
+          set -euo pipefail
+          stage="$RUNNER_TEMP/agent-artifact/${ARTIFACT}"
+          mkdir -p "$stage"
+          for f in /tmp/flaky-fix-summary.md /tmp/flaky-fix.patch; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then
+              cp --no-dereference "$f" "$stage/"
+            fi
+          done
 
       # The artifact is public, so a credential in it must stop the upload here,
       # not only the publish job.
@@ -428,7 +435,7 @@ jobs:
           WORKSPACE_CLI_TOKEN: ${{ steps.unwrap.outputs.secrets && fromJSON(steps.unwrap.outputs.secrets).WORKSPACE_CLI_TOKEN || '' }}
         run: |
           set -euo pipefail
-          mapfile -t files < <(find /tmp/agent-artifact -type f 2>/dev/null)
+          mapfile -t files < <(find "$RUNNER_TEMP/agent-artifact" -type f 2>/dev/null)
           if [ "${#files[@]}" -gt 0 ]; then
             bash .github/scripts/agent-output-secret-scan.sh "${files[@]}"
           fi
@@ -438,7 +445,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flaky-agent-iter${{ inputs.iteration }}
-          path: /tmp/agent-artifact/
+          path: ${{ runner.temp }}/agent-artifact/
           if-no-files-found: ignore
           retention-days: 14
 
