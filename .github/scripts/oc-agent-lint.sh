@@ -2,7 +2,8 @@
 # Runs the suite's type check, formatter or linter for an OC fix agent with
 # fixed flags (see oc-agent-sandbox-setup.sh). It runs as the runner user,
 # because prettier and eslint rewrite the files, so the agent picks only the
-# files: it cannot pass -c, --plugin or any other flag that loads code it wrote.
+# files: it cannot pass -c, --plugin or any other flag that loads code it wrote,
+# and eslint goes through oc-agent-eslint for the lookups flags cannot close.
 # None of the three tools runs the code it checks. The model key is not passed on.
 # Installed as /usr/local/bin/agent-lint.
 #
@@ -43,7 +44,7 @@ case "$tool" in
     ;;
   eslint)
     [ "$#" -gt 0 ] || usage
-    run npx --no-install eslint --config eslint.config.js --fix -- "$@"
+    run /usr/local/bin/oc-agent-eslint --fix "$@"
     ;;
   *)
     usage

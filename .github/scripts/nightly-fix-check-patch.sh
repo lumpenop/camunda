@@ -80,6 +80,23 @@ case "$kind" in
     if grep -qE '^\+' <<< "$others"; then
       refuse "a skip change may only add skip annotations and test.skip lines"
     fi
+    grep -qE '^(deleted file mode|rename from|copy from) ' "$patch" \
+      && refuse "a skip change may not delete, rename or copy a file"
+    # A removed line is allowed only as the line its test.skip replaces, e.g.
+    # test('x', ...) -> test.skip('x', ...); each added skip line covers one.
+    mapfile -t unskipped < <(grep -E '^\+.*\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b' "$patch" \
+      | grep -vE '^\+\+\+ ' | sed -E 's/^\+//; s/\.skip\b//')
+    while IFS= read -r line; do
+      found=""
+      for i in "${!unskipped[@]}"; do
+        if [ "${unskipped[$i]}" = "$line" ]; then
+          found=1
+          unset 'unskipped[i]'
+          break
+        fi
+      done
+      [ -n "$found" ] || refuse "a skip change removes a line that is not replaced by its test.skip: ${line:0:120}"
+    done < <(grep -E '^-' "$patch" | grep -vE '^--- (a/|/dev/null)' | sed -E 's/^-//')
     ;;
   *)
     refuse "unknown change kind '${kind}'"

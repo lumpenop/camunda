@@ -525,7 +525,7 @@ jobs:
             # Pinned to the suite-root configs from the starting commit, so no
             # config lookup can reach a file the patch added.
             npx prettier --config .prettierrc --no-editorconfig --write "${ts_files[@]}"
-            npx eslint --config eslint.config.js "${ts_files[@]}"
+            bash "$GITHUB_WORKSPACE/.github/scripts/oc-agent-eslint.sh" "${ts_files[@]}"
           fi
           npx tsc --noEmit
 

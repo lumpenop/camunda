@@ -553,7 +553,7 @@ jobs:
             # file the patch added. The agent cannot run prettier itself.
             if ! ( cd "$SUITE_PATH" \
                    && npx prettier --config .prettierrc --no-editorconfig --write "${ts[@]}" \
-                   && npx eslint --config eslint.config.js "${ts[@]}" ); then
+                   && bash "$GITHUB_WORKSPACE/.github/scripts/oc-agent-eslint.sh" "${ts[@]}" ); then
               echo "::error::the round's changes do not pass lint"
               { echo "pushed="; echo "error=the change did not pass lint"; } >> "$GITHUB_OUTPUT"
               exit 0
