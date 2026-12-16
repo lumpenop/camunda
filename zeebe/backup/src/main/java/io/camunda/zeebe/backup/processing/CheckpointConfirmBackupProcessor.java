@@ -18,6 +18,7 @@ import io.camunda.zeebe.protocol.record.intent.management.CheckpointIntent;
 import io.camunda.zeebe.stream.api.ProcessingResult;
 import io.camunda.zeebe.stream.api.ProcessingResultBuilder;
 import io.camunda.zeebe.stream.api.records.TypedRecord;
+import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,13 +30,16 @@ public class CheckpointConfirmBackupProcessor {
   private final CheckpointBackupConfirmedApplier backupConfirmedApplier;
   private final BackupManager backupManager;
   private final CheckpointMetrics metrics;
+  private final BooleanSupplier supportsV2Confirmations;
 
   CheckpointConfirmBackupProcessor(
       final CheckpointState checkpointState,
       final BackupMetadataMirror metadataMirror,
       final BackupManager backupManager,
       final CheckpointMetrics metrics,
-      final CheckpointBackupConfirmedApplier backupConfirmedApplier) {
+      final CheckpointBackupConfirmedApplier backupConfirmedApplier,
+      final BooleanSupplier supportsV2Confirmations) {
+    this.supportsV2Confirmations = supportsV2Confirmations;
     this.checkpointState = checkpointState;
     this.metadataMirror = metadataMirror;
     this.backupManager = backupManager;
@@ -45,12 +49,13 @@ public class CheckpointConfirmBackupProcessor {
 
   public ProcessingResult process(
       final TypedRecord<CheckpointRecord> record, final ProcessingResultBuilder resultBuilder) {
-    final var checkpointRecord = record.getValue();
-    final var checkpointId = checkpointRecord.getCheckpointId();
+    final var command = record.getValue();
+    final var checkpointId = command.getCheckpointId();
     final var latestBackupId = checkpointState.getLatestBackupId();
     if (latestBackupId < checkpointId) {
       LOG.debug("Confirming backup for checkpoint {}", checkpointId);
-      final int recordVersion = confirmedBackupRecordVersion(checkpointRecord);
+      final int recordVersion = confirmedBackupRecordVersion(command);
+      final var checkpointRecord = confirmationEvent(command, latestBackupId, recordVersion);
       final boolean rangeSplit =
           backupConfirmedApplier.apply(checkpointRecord, record.getTimestamp(), recordVersion);
       if (rangeSplit) {
@@ -81,7 +86,7 @@ public class CheckpointConfirmBackupProcessor {
           latestBackupId);
       resultBuilder.appendRecord(
           record.getKey(),
-          checkpointRecord,
+          command,
           new RecordMetadata()
               .recordType(RecordType.COMMAND_REJECTION)
               .valueType(ValueType.CHECKPOINT)
@@ -92,16 +97,39 @@ public class CheckpointConfirmBackupProcessor {
   }
 
   /**
-   * Returns the record version of the {@code CONFIRMED_BACKUP} event for {@code command}. Replicas
-   * that predate {@link CheckpointRecord#getContiguousWithBackupPosition()} ignore the record
-   * version and replay every confirmation with the legacy {@code firstLogPosition} boundary check.
-   * Only a confirmation whose continuity was verified, either way, is therefore written as {@link
-   * CheckpointBackupConfirmedApplier#CONTIGUOUS_RECORD_VERSION}; only streaming backups verify it,
-   * and they must only be taken once every replica of the partition supports them. Every other
-   * confirmation is written as version 1 and replays the same on every replica.
+   * Record the split explicitly: earlier v2 replicas still join adjacent positions on replay, but
+   * adjacency can hide compacted Raft entries without records. A reused legacy manifest may not
+   * even supply a first position.
    */
-  static int confirmedBackupRecordVersion(final CheckpointRecord command) {
+  private CheckpointRecord confirmationEvent(
+      final CheckpointRecord command, final long latestBackupId, final int recordVersion) {
+    if (recordVersion < CheckpointBackupConfirmedApplier.CONTIGUOUS_RECORD_VERSION
+        || command.getContiguousWithBackupPosition() >= CheckpointRecord.NOT_CONTIGUOUS
+        || latestBackupId == CheckpointState.NO_CHECKPOINT) {
+      return command;
+    }
+    final long firstLogPosition = command.getFirstLogPosition();
+    if (firstLogPosition > 0 && firstLogPosition <= checkpointState.getLatestBackupPosition()) {
+      return command;
+    }
+    return new CheckpointRecord()
+        .setCheckpointId(command.getCheckpointId())
+        .setCheckpointPosition(command.getCheckpointPosition())
+        .setCheckpointType(command.getCheckpointType())
+        .setSnapshotId(command.getSnapshotId())
+        .setNumberOfPartitions(command.getNumberOfPartitions())
+        .setFirstLogPosition(firstLogPosition)
+        .setContiguousWithBackupPosition(CheckpointRecord.NOT_CONTIGUOUS);
+  }
+
+  /**
+   * Streaming backups already passed the version gate when verifying continuity. For unverified
+   * backups, keep writing v1 until every replica understands v2: older replicas ignore the record
+   * version and always join adjacent positions.
+   */
+  private int confirmedBackupRecordVersion(final CheckpointRecord command) {
     return command.getContiguousWithBackupPosition() >= CheckpointRecord.NOT_CONTIGUOUS
+            || supportsV2Confirmations.getAsBoolean()
         ? CheckpointBackupConfirmedApplier.CONTIGUOUS_RECORD_VERSION
         : RecordMetadata.DEFAULT_RECORD_VERSION;
   }

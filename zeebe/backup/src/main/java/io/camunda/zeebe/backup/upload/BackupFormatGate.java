@@ -18,6 +18,11 @@ public interface BackupFormatGate {
   /** Returns {@code true} if newly taken backups should use the streaming backup layout. */
   boolean useNewLayout();
 
+  /** Whether every replica supports v2 backup confirmations, even without log uploads. */
+  default boolean supportsV2Confirmations() {
+    return useNewLayout();
+  }
+
   /** Returns a gate that always selects the streaming backup layout. */
   static BackupFormatGate alwaysNewLayout() {
     return () -> true;

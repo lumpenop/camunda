@@ -33,6 +33,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.function.BooleanSupplier;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,6 +47,7 @@ public final class CheckpointRecordsProcessor
   private final BackupManager backupManager;
   private final boolean trackBackupMetadata;
   private final boolean syncMetadataOnMarker;
+  private final BooleanSupplier supportsV2Confirmations;
 
   @SuppressWarnings("NullAway.Init")
   private CheckpointCreateProcessor checkpointCreateProcessor;
@@ -100,6 +102,21 @@ public final class CheckpointRecordsProcessor
     this(backupManager, registry, trackBackupMetadata, uploadProgress, false);
   }
 
+  public CheckpointRecordsProcessor(
+      final BackupManager backupManager,
+      final MeterRegistry registry,
+      final boolean trackBackupMetadata,
+      final UploadProgress uploadProgress,
+      final boolean syncMetadataOnMarker) {
+    this(
+        backupManager,
+        registry,
+        trackBackupMetadata,
+        uploadProgress,
+        syncMetadataOnMarker,
+        () -> false);
+  }
+
   /**
    * @param syncMetadataOnMarker whether creating a marker checkpoint writes the backup metadata;
    *     only takes effect with {@code trackBackupMetadata}, which records markers in it
@@ -109,7 +126,9 @@ public final class CheckpointRecordsProcessor
       final MeterRegistry registry,
       final boolean trackBackupMetadata,
       final UploadProgress uploadProgress,
-      final boolean syncMetadataOnMarker) {
+      final boolean syncMetadataOnMarker,
+      final BooleanSupplier supportsV2Confirmations) {
+    this.supportsV2Confirmations = supportsV2Confirmations;
     this.backupManager = backupManager;
     this.trackBackupMetadata = trackBackupMetadata;
     this.syncMetadataOnMarker = trackBackupMetadata && syncMetadataOnMarker;
@@ -186,7 +205,8 @@ public final class CheckpointRecordsProcessor
             metadataMirror,
             backupManager,
             metrics,
-            checkpointBackupConfirmedApplier);
+            checkpointBackupConfirmedApplier,
+            supportsV2Confirmations);
 
     checkpointDeleteBackupProcessor =
         new CheckpointDeleteBackupProcessor(

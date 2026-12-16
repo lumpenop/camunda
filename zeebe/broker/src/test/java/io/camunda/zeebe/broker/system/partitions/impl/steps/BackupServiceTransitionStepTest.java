@@ -334,14 +334,20 @@ class BackupServiceTransitionStepTest {
   }
 
   @Test
-  void shouldOpenSharedFormatGateOnlyWhileContinuousLogUploadsRun() {
-    // given - every configured replica supports streaming backups
+  void shouldEnableV2ConfirmationsAfterUpgradeEvenWithoutLogUploads() {
+    // given - one replica still joins adjacent positions
     final var topology = givenTopology();
+    final var broker2 = BrokerMemberId.from(MemberId.from("2"));
     when(topology.getBrokerVersion(BrokerMemberId.from(MemberId.from("1")))).thenReturn("8.11.0");
-    when(topology.getBrokerVersion(BrokerMemberId.from(MemberId.from("2")))).thenReturn("8.11.0");
+    when(topology.getBrokerVersion(broker2)).thenReturn("8.10.0");
     final var gate = BackupServiceTransitionStep.streamingBackupFormatGate(transitionContext);
+    assertThat(gate.supportsV2Confirmations()).isFalse();
 
-    // when / then - without a log upload service the checkpoint must not skip its reservation
+    // when
+    when(topology.getBrokerVersion(broker2)).thenReturn("8.11.0");
+
+    // then - without a log upload service the checkpoint must not skip its reservation
+    assertThat(gate.supportsV2Confirmations()).isTrue();
     assertThat(gate.useNewLayout()).isFalse();
 
     // when

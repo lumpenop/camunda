@@ -85,6 +85,7 @@ final class CheckpointRecordsProcessorTest {
   private DbBackupRangeState backupRangeState;
   private ZeebeDb zeebedb;
   private final AtomicBoolean scalingInProgress = new AtomicBoolean(false);
+  private final AtomicBoolean supportsV2Confirmations = new AtomicBoolean();
   private final AtomicInteger dynamicPartitionCount =
       new AtomicInteger(3); // Default partition count for tests
 
@@ -101,7 +102,14 @@ final class CheckpointRecordsProcessorTest {
 
     resultBuilder = new MockProcessingResultBuilder();
     meterRegistry = context.getMeterRegistry();
-    processor = new CheckpointRecordsProcessor(backupManager, meterRegistry, true);
+    processor =
+        new CheckpointRecordsProcessor(
+            backupManager,
+            meterRegistry,
+            true,
+            UploadProgress.empty(),
+            false,
+            supportsV2Confirmations::get);
 
     processor.setScalingInProgressSupplier(scalingInProgress::get);
     processor.setPartitionCountSupplier(() -> (int) dynamicPartitionCount.get());
@@ -748,10 +756,66 @@ final class CheckpointRecordsProcessorTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(longs = {-1, 0, 51, 80})
+  void shouldRecordSplitForMissingOrNonOverlappingLegacyBoundary(final long firstLogPosition)
+      throws Exception {
+    // given - the last replica upgrades after processor initialization
+    givenLatestBackupWithRange(state, backupRangeState, 5, 50);
+    supportsV2Confirmations.set(true);
+
+    // when
+    processor.process(
+        new MockTypedCheckpointRecord(
+            100,
+            0,
+            CheckpointIntent.CONFIRM_BACKUP,
+            RecordType.COMMAND,
+            confirmBackupCommand(10, 100, firstLogPosition)),
+        resultBuilder);
+
+    // then - even a follower with a closed version gate replays the recorded decision
+    final var event = confirmedBackupEvent();
+    assertThat(event.recordVersion())
+        .isEqualTo(CheckpointBackupConfirmedApplier.CONTIGUOUS_RECORD_VERSION);
+    final var confirmation = (CheckpointRecord) event.value();
+    assertThat(confirmation.getFirstLogPosition()).isEqualTo(firstLogPosition);
+    assertThat(confirmation.getContiguousWithBackupPosition())
+        .isEqualTo(CheckpointRecord.NOT_CONTIGUOUS);
+    assertThat(backupRangeState.getAllRanges())
+        .containsExactly(new BackupRange(5, 5), new BackupRange(10, 10));
+    try (final var follower = Follower.open(database.resolve("follower"))) {
+      givenLatestBackupWithRange(follower.state(), follower.ranges(), 5, 50);
+      follower.replay(event, 101, 100);
+      assertThat(follower.ranges().getAllRanges()).isEqualTo(backupRangeState.getAllRanges());
+    }
+  }
+
   @Test
-  void shouldWriteContiguousConfirmationWithoutVerifiedContinuityAsRecordVersionOne() {
-    // given - a confirmation that is contiguous by its first log position only, as every backup
-    // taken without streaming is
+  void shouldExtendOverlappingLegacyBackupWithoutClaimingVerifiedContinuity() {
+    // given
+    givenLatestBackupWithRange(state, backupRangeState, 5, 50);
+    supportsV2Confirmations.set(true);
+
+    // when
+    processor.process(
+        new MockTypedCheckpointRecord(
+            100,
+            0,
+            CheckpointIntent.CONFIRM_BACKUP,
+            RecordType.COMMAND,
+            confirmBackupCommand(10, 100, 50)),
+        resultBuilder);
+
+    // then
+    final var confirmation = (CheckpointRecord) confirmedBackupEvent().value();
+    assertThat(confirmation.getContiguousWithBackupPosition()).isEqualTo(-1);
+    assertThat(backupRangeState.getAllRanges()).containsExactly(new BackupRange(5, 10));
+  }
+
+  @Test
+  void shouldJoinAdjacentLegacyBackupsAsRecordVersionOneDuringUpgrade() {
+    // given - older replicas join adjacent positions regardless of record version
     givenLatestBackupWithRange(state, backupRangeState, 5, 50);
     final var command = confirmBackupCommand(10, 100, 51);
 
