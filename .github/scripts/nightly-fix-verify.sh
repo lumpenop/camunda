@@ -75,7 +75,9 @@ statuses() {
   local tests_json="$1"
   jq -c --argjson tests "$tests_json" '
     def specs: (.specs[]?), (.suites[]? | specs);
-    [.suites[]? | specs] as $all
+    # A global error (setup, teardown, a collection error) fails the run
+    # whatever the named tests did, so the report measures nothing.
+    (if ((.errors // []) | length) > 0 then [] else [.suites[]? | specs] end) as $all
     | [$tests[] | . as $t
        | [$all[] | select(.title == $t.test_name and .file == $t.file) | .tests[]?
           | select(.status != "skipped")] as $runs

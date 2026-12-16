@@ -1398,9 +1398,9 @@ jobs:
                 gh pr ready "$pr_num" --repo "$REPO" --undo 2>/dev/null || true
                 ;;
               partial)
-                # A reused PR: the new changes passed on the clean base, but the
-                # PR's earlier changes were not run with them. Keep its labels
-                # and draft state as they were.
+                # Each change passed alone on the clean base, but the PR's
+                # changes were not run together. Keep its labels and draft
+                # state as they were.
                 ;;
               *)
                 # not-reproduced / skipped: leave the draft/ready state alone,
@@ -1455,7 +1455,7 @@ jobs:
                   (if $verify == "verified" then ":white_check_mark: verified"
                    elif $verify == "unverified" then ":warning: unverified — still red with the fix"
                    elif $verify == "not-reproduced" then ":grey_question: not-reproduced (likely flake)"
-                   elif $verify == "partial" then ":large_yellow_circle: partial — the new changes passed on the base, not combined with the PR'"'"'s earlier ones"
+                   elif $verify == "partial" then ":large_yellow_circle: partial — each change passed alone on the base, not combined with the PR'"'"'s other changes"
                    else ":no_entry_sign: skipped" end) as $verify_badge |
                   "### :white_check_mark: Decision: fix applied — [PR #\(.number)](https://github.com/\($full_repo)/pull/\(.number))",
                   "",
