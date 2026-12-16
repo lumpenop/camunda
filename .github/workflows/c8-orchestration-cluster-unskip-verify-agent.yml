@@ -241,10 +241,13 @@ jobs:
           unskip-run-tests > "$RUNNER_TEMP/baseline-run.log" 2>&1 || status=$?
           mkdir -p "$OUT/baseline"
           # The run directory is the test code's: read it as the agent user, so a
-          # symlink there cannot reach a runner-only file.
-          # shellcheck disable=SC2024 # only the read needs the agent user
-          sudo -n -u agent cat /home/agent/run/json-report/results.json > "$OUT/baseline/results.json" 2>/dev/null \
-            || rm -f "$OUT/baseline/results.json"
+          # symlink there cannot reach a runner-only file, and only a regular file
+          # under the cap, so a FIFO or /dev/zero cannot hang the job or fill the disk.
+          if ! timeout 60 sudo -n -u agent -- /usr/bin/python3 -I /usr/local/bin/oc-agent-copy-regular \
+              --max-bytes 67108864 /home/agent/run/json-report/results.json - > "$OUT/baseline/results.json" 2>/dev/null \
+              || ! [ -s "$OUT/baseline/results.json" ]; then
+            rm -f -- "$OUT/baseline/results.json"
+          fi
           if [ "$status" -eq 0 ]; then
             echo "result=green" >> "$GITHUB_OUTPUT"
           else
@@ -435,11 +438,12 @@ jobs:
           unskip-run-tests > "$log" 2>&1 || status=$?
           echo "Run on the change exited ${status}; its output is not published."
           mkdir -p "$OUT/after"
-          # Read as the agent user, so a symlink the tests left cannot reach a
-          # runner-only file (see the baseline run).
-          # shellcheck disable=SC2024 # only the read needs the agent user
-          sudo -n -u agent cat /home/agent/run/json-report/results.json > "$OUT/after/results.json" 2>/dev/null \
-            || rm -f "$OUT/after/results.json"
+          # Read as the agent user, through the capped copier (see the baseline run).
+          if ! timeout 60 sudo -n -u agent -- /usr/bin/python3 -I /usr/local/bin/oc-agent-copy-regular \
+              --max-bytes 67108864 /home/agent/run/json-report/results.json - > "$OUT/after/results.json" 2>/dev/null \
+              || ! [ -s "$OUT/after/results.json" ]; then
+            rm -f -- "$OUT/after/results.json"
+          fi
           if [ "$status" -eq 0 ]; then
             echo "result=green" >> "$GITHUB_OUTPUT"
           else
