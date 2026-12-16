@@ -236,9 +236,10 @@ fi
 
 # The agent's word on a manual marker is not evidence: a marker counts as
 # re-enabled only when the pushed change touches its file, the run on that
-# change is green, and a test of that file ran that the baseline did not run.
-# Anything else is unresolved, and an unresolved marker keeps the cell from
-# reading green or fixed.
+# change is green, and the file has at least as many newly run tests as markers
+# claimed fixed, so one re-enabled test cannot resolve two markers. Anything
+# else is unresolved, and an unresolved marker keeps the cell from reading green
+# or fixed.
 touched='[]'
 if [ "$pushed" = "true" ] && [ -s "$patch" ]; then
   touched=$(awk '/^diff --git /{h=1} /^@@ /{h=0} h && sub(/^\+\+\+ b\//, "")' "$patch" | jq -R . | jq -sc '.')
@@ -248,21 +249,28 @@ markers=$(jq -c -n --argjson plan "$plan" --argjson meta "$meta" --argjson touch
     --argjson after_inv "$(inventory "$after_results")" \
     --arg pushed "$pushed" --arg after "$after" '
   def same($a; $b): ($a | endswith($b)) or ($b | endswith($a));
-  [($after_inv - $base_inv)[] | split(" › ")[0]] as $newly_run
+  [($after_inv - $base_inv)[] | sub(" \\[[^\\]]*\\]$"; "")] | unique
+  | map(split(" › ")[0]) as $newly_run
   | [($plan.manual_markers // [])[] | select(type == "object") as $m
      | ([($meta.manual_markers // [])[]? | select(type == "object")
          | select(.path == $m.path and ((.line | tonumber?) // -1) == (($m.line | tonumber?) // -2))]
         | first) as $r
      | ($r.outcome // "not-reported" | tostring) as $claimed
-     | (($claimed | IN("unskipped-green", "unskipped-fixed"))
-        and $pushed == "true" and $after == "green"
-        and any($touched[]; same(.; $m.path | tostring))
-        and any($newly_run[]; same(.; $m.path | tostring))) as $confirmed
-     | {path: ($m.path | tostring), line: (($m.line | tonumber?) // 0),
-        outcome: (if $confirmed then $claimed
-                  elif ($claimed | IN("unskipped-green", "unskipped-fixed")) then "unconfirmed"
-                  else $claimed end),
-        resolved: $confirmed, note: ($r.note // "")}]')
+     | {path: ($m.path | tostring), line: (($m.line | tonumber?) // 0), claimed: $claimed,
+        note: ($r.note // ""),
+        eligible: (($claimed | IN("unskipped-green", "unskipped-fixed"))
+                   and $pushed == "true" and $after == "green"
+                   and any($touched[]; same(.; $m.path | tostring)))}]
+  | . as $all
+  | [.[] | . as $m
+     | ([$all[] | select(.eligible and .path == $m.path)] | length) as $claims
+     | ([$newly_run[] | select(same(.; $m.path))] | length) as $tests
+     | ($m.eligible and $tests >= $claims) as $confirmed
+     | {path, line,
+        outcome: (if $confirmed then $m.claimed
+                  elif ($m.claimed | IN("unskipped-green", "unskipped-fixed")) then "unconfirmed"
+                  else $m.claimed end),
+        resolved: $confirmed, note}]')
 if [ "$(jq '[.[] | select(.resolved | not)] | length' <<< "$markers")" -gt 0 ]; then
   case "$verdict" in
     green|fixed) verdict="partial" ;;
