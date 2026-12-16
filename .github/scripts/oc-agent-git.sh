@@ -3,7 +3,7 @@
 # write the workspace and so run as the runner user, not the sandbox user.
 # Installed root-owned as /usr/local/bin/agent-git by oc-agent-sandbox-setup.sh.
 #
-# Usage: agent-git branch|switch|add|commit|restore [<args>...]
+# Usage: agent-git branch|switch|add|commit [<args>...]
 #        agent-git --verify   (used by the job: only checks the config)
 #
 # Git runs code named in its configuration (filters, hooks, fsmonitor, diff
@@ -12,6 +12,8 @@
 # agent started (/etc/oc-agent/git-config.sha256). It ignores the global and
 # system config and the caller's environment, turns hooks off and blocks every
 # transport, so .gitattributes or .gitmodules in the workspace reach nothing.
+# There is no `restore`: its --source takes any tree, so a subtree committed
+# under tests/ could be restored over the suite-root .prettierrc.
 set -uo pipefail
 
 repo=$(cat /etc/oc-agent/repo 2>/dev/null) || { echo "agent-git: no workspace is set up" >&2; exit 2; }
@@ -28,9 +30,9 @@ fi
 sub="${1:-}"
 case "$sub" in
   --verify) exit 0 ;;
-  branch|switch|add|commit|restore) ;;
+  branch|switch|add|commit) ;;
   *)
-    echo "usage: agent-git branch|switch|add|commit|restore [<args>...]" >&2
+    echo "usage: agent-git branch|switch|add|commit [<args>...]" >&2
     exit 2
     ;;
 esac
