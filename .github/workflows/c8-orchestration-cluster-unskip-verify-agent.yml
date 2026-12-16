@@ -250,7 +250,9 @@ jobs:
           else
             echo "result=red" >> "$GITHUB_OUTPUT"
           fi
-          echo "failed=$(jq -r '.stats.unexpected // 0' "$OUT/baseline/results.json" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
+          # The report is written by test code: only a plain count may reach the outputs.
+          echo "failed=$(jq -r '.stats.unexpected // 0 | if type == "number" and . >= 0 and . == floor then . else 0 end' \
+            "$OUT/baseline/results.json" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
           echo "Baseline exit status: ${status}"
 
       - name: Decide whether the agent runs
@@ -443,7 +445,9 @@ jobs:
           else
             echo "result=red" >> "$GITHUB_OUTPUT"
           fi
-          echo "failed=$(jq -r '.stats.unexpected // 0' "$OUT/after/results.json" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
+          # The report is written by test code: only a plain count may reach the outputs.
+          echo "failed=$(jq -r '.stats.unexpected // 0 | if type == "number" and . >= 0 and . == floor then . else 0 end' \
+            "$OUT/after/results.json" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
 
       - name: Stop verify environment
         if: ${{ always() && steps.plan.outputs.run == 'true' }}

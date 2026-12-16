@@ -509,9 +509,9 @@ jobs:
           # Renames show as "old => new"; both sides must be allowed.
           # Tool configuration is looked up per directory (a tests/.prettierrc.cjs
           # or tests/package.json would be executed by the lint step below), so
-          # no dotfile, package.json, *.config.* or JavaScript file is accepted
+          # no dotfile, package manifest (json, json5, yaml), *.config.* or JavaScript file is accepted
           # anywhere, even inside the allowed directories.
-          tool_config='(^|/)(\.[^/]*|package\.json|[^/]*\.config\.[cm]?[jt]s|[^/]*\.[cm]?js)$'
+          tool_config='(^|/)(\.[^/]*|package\.(json5?|ya?ml)|[^/]*\.config\.[cm]?[jt]s|[^/]*\.[cm]?js)$'
           for entry in "${files[@]}"; do
             for f in ${entry//=>/ }; do
               if ! [[ "$f" =~ $allowed ]] || [[ "$f" =~ $tool_config ]]; then
