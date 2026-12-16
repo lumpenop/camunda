@@ -98,6 +98,17 @@ jobs:
             --branch "${INPUT_BRANCH}" \
             --out /tmp/unskip-scope.json
 
+      # The suite PR check skips only the agent branch prefixes, so a push to
+      # any other branch would run agent-written tests with secrets unread.
+      - name: Refuse a branch outside the agent prefix
+        env:
+          BRANCH: ${{ steps.scope.outputs.branch }}
+        run: |
+          case "$BRANCH" in
+            auto/unskip-?*) ;;
+            *) echo "::error::unskip verify only works on auto/unskip-* branches, not '${BRANCH}'"; exit 1 ;;
+          esac
+
       - name: Count matrix cells
         id: cells
         env:

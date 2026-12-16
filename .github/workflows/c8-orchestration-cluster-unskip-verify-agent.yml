@@ -151,6 +151,15 @@ jobs:
       # mode and everything else in v2 mode, and routes task-panel.spec.ts to
       # its own teardown project. Listing needs no server, so a cell with
       # nothing to run exits before paying for an environment.
+      # Before the plan: listing imports the specs, and a later cell's specs
+      # carry repairs an earlier cell's agent wrote, so they load only as the
+      # sandbox user.
+      - name: Set up the agent sandbox
+        run: |
+          set -euo pipefail
+          bash .github/scripts/oc-agent-sandbox-setup.sh "$SUITE_DIR"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /opt/ms-playwright
+
       - name: Plan cell
         id: plan
         working-directory: ${{ env.SUITE_DIR }}
@@ -173,8 +182,9 @@ jobs:
             # valid report with empty suites: that is the prune signal, not an
             # error. Only an UNPARSEABLE report means "cannot prune", and the
             # planner then falls back to running every candidate.
-            npx playwright test --list --reporter=json "${paths[@]}" \
-              > /tmp/pw-list.json 2>/tmp/pw-list.err || true
+            oc-agent-playwright --env "CAMUNDA_TASKLIST_V2_MODE_ENABLED=${CAMUNDA_TASKLIST_V2_MODE_ENABLED}" \
+              --stdout /tmp/pw-list.json -- --list --reporter=json "${paths[@]}" \
+              2>/tmp/pw-list.err || true
             if ! python3 -c "import sys,json; json.load(open('/tmp/pw-list.json'))" 2>/dev/null \
                && ! grep -q '^{' /tmp/pw-list.json 2>/dev/null; then
               echo "::warning::playwright --list produced no usable report; skipping the prune step"
@@ -190,7 +200,7 @@ jobs:
             --database "$DATABASE" --tasklist-mode "$TASKLIST_MODE" \
             --out "$OUT/cell-plan.json"
 
-      - name: Set up the agent sandbox
+      - name: Configure the scoped run
         if: ${{ steps.plan.outputs.run == 'true' }}
         env:
           PROJECT_ARGS: ${{ steps.plan.outputs.project_args }}
@@ -198,11 +208,9 @@ jobs:
           TASKLIST_V2: ${{ inputs.tasklist_mode == 'v1' && 'false' || 'true' }}
         run: |
           set -euo pipefail
-          bash .github/scripts/oc-agent-sandbox-setup.sh "$SUITE_DIR"
           sudo install -d -m 755 /etc/unskip-run
           printf '%s\n' "$PROJECT_ARGS $SPEC_PATHS" | sudo tee /etc/unskip-run/args >/dev/null
           printf '%s\n' "$TASKLIST_V2" | sudo tee /etc/unskip-run/tasklist_v2 >/dev/null
-          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /opt/ms-playwright
 
       - name: Install Playwright browsers
         if: ${{ steps.plan.outputs.run == 'true' }}

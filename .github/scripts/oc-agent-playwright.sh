@@ -10,21 +10,24 @@
 # listens. Each run copies the suite (/etc/oc-agent/suite) to /home/agent/run,
 # so the reports land there, and ends by killing every process of the agent user.
 #
-# Usage: oc-agent-playwright [--env NAME=VALUE]... [--report <file>] -- <playwright test args>...
+# Usage: oc-agent-playwright [--env NAME=VALUE]... [--report <file>] [--stdout <file>] -- <playwright test args>...
 #   --env     passes one variable to the run; only the names below are accepted
 #   --report  copies json-report/results.json, read as the agent user, to <file>
 #             once no process of the agent user is left; <file> is removed first
+#   --stdout  writes the run's standard output to <file> on the same terms
+#             (for `--list --reporter=json`, which prints its report)
 # Exits with Playwright's status, or 1 when the run could not be set up or
 # cleaned up (then no report is written).
 set -uo pipefail
 
 usage() {
-  echo "usage: oc-agent-playwright [--env NAME=VALUE]... [--report <file>] -- <playwright test args>..." >&2
+  echo "usage: oc-agent-playwright [--env NAME=VALUE]... [--report <file>] [--stdout <file>] -- <playwright test args>..." >&2
   exit 2
 }
 
 passed_env=()
 report=""
+stdout_file=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --env)
@@ -46,6 +49,11 @@ while [ "$#" -gt 0 ]; do
       report="$2"
       shift 2
       ;;
+    --stdout)
+      [ "$#" -ge 2 ] || usage
+      stdout_file="$2"
+      shift 2
+      ;;
     --)
       shift
       break
@@ -54,6 +62,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ -z "$report" ] || rm -f -- "$report"
+[ -z "$stdout_file" ] || rm -f -- "$stdout_file"
+out=$(mktemp) || exit 1
+trap 'rm -f -- "$out"' EXIT
 
 suite=$(cat /etc/oc-agent/suite)
 node_path=$(cat /etc/oc-agent/path)
@@ -84,11 +95,16 @@ as_agent ln -s "$suite/node_modules" "$run/node_modules" || exit 1
 
 cd "$run" || exit 1
 status=0
-as_agent timeout --kill-after=30 1800 npx --no-install playwright test "$@" || status=$?
+if [ -n "$stdout_file" ]; then
+  as_agent timeout --kill-after=30 1800 npx --no-install playwright test "$@" > "$out" || status=$?
+else
+  as_agent timeout --kill-after=30 1800 npx --no-install playwright test "$@" || status=$?
+fi
 
 # Nothing the tests started may outlive the run, so no process of the agent
 # user is left to change what the runner reads next.
 /usr/local/bin/oc-agent-kill || exit 1
+[ -z "$stdout_file" ] || cp -- "$out" "$stdout_file" || exit 1
 if [ -n "$report" ]; then
   # Read as the agent user, so a symlink the tests left cannot reach a runner file.
   # shellcheck disable=SC2024 # only the read needs the agent user

@@ -152,6 +152,12 @@ publish_patch() {
     echo "before this change and ${after_failed} after it, in ${RUN_URL}"
   } > "$msg"
 
+  # Only agent branches: the suite PR check skips those, so the pushed code
+  # does not run with secrets before a person has read it.
+  case "$BRANCH" in
+    auto/unskip-?*) ;;
+    *) echo "${BRANCH} is not an auto/unskip-* branch" > "$reason_file"; return 1 ;;
+  esac
   # The run measured the change on start_sha. On any other tip the combination
   # is untested, so the change is kept as undelivered rather than pushed.
   tip=$(git rev-parse HEAD)
