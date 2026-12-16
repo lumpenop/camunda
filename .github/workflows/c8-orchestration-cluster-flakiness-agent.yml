@@ -380,7 +380,7 @@ jobs:
         run: |
           set -euo pipefail
           git -C "$WS_DIR" add -A
-          git -C "$WS_DIR" diff --cached --binary "$START_SHA" > /tmp/flaky-fix.patch
+          git -C "$WS_DIR" diff --cached --no-ext-diff --no-textconv "$START_SHA" > /tmp/flaky-fix.patch
           if [[ -s /tmp/flaky-fix.patch ]]; then
             echo "has_patch=true" >> "$GITHUB_OUTPUT"
             git -C "$WS_DIR" diff --cached --shortstat "$START_SHA"

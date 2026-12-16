@@ -271,7 +271,7 @@ jobs:
           # `git add` runs no hooks; `git commit` would, and is left to the
           # clean runner.
           git -C pr add -A 2>/dev/null || true
-          git -C pr diff --cached --binary > "$out/review.patch" 2>/dev/null || : > "$out/review.patch"
+          git -C pr diff --cached --no-ext-diff --no-textconv > "$out/review.patch" 2>/dev/null || : > "$out/review.patch"
           cp /tmp/review-response.json "$out/response.json" 2>/dev/null || echo '{}' > "$out/response.json"
           echo "patch bytes: $(wc -c < "$out/review.patch")"
 

@@ -23,6 +23,9 @@ declare -A patterns=(
   [private-key]='-----BEGIN [A-Z ]*PRIVATE KEY-----'
   [aws-key]='\b(AKIA|ASIA)[A-Z0-9]{16}\b'
   [gcp-key]='AIza[0-9A-Za-z_-]{35}'
+  # A binary hunk is compressed, so nothing above could see a credential in
+  # it. The exports never write one; refuse it rather than upload it unread.
+  [binary-patch]='^GIT binary patch'
 )
 
 # One fixed-string file per secret variable, removed on exit.

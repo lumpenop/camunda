@@ -379,7 +379,7 @@ jobs:
         run: |
           set -euo pipefail
           git -C "$WS_DIR" add -A
-          git -C "$WS_DIR" diff --cached --binary "$START_SHA" > "$OUT/change.patch"
+          git -C "$WS_DIR" diff --cached --no-ext-diff --no-textconv "$START_SHA" > "$OUT/change.patch"
           # --shortstat: file names are the agent's, and this log is not scanned.
           git -C "$WS_DIR" diff --cached --shortstat "$START_SHA"
           if [ -s "$OUT/change.patch" ]; then

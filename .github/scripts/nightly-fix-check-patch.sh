@@ -46,7 +46,7 @@ for entry in "${entries[@]}"; do
 done
 
 grep -qE '^(new file|new|old) mode 120000' "$patch" && refuse "the change adds a symlink"
-grep -q '^GIT binary patch' "$patch" && refuse "the change carries a binary file"
+grep -qE '^(GIT binary patch|Binary files .* differ$)' "$patch" && refuse "the change carries a binary file"
 
 added=$(grep -E '^\+' "$patch" | grep -vE '^\+\+\+ ' || true)
 if grep -qE 'configure\([^)]*retries' <<< "$added" \

@@ -431,7 +431,7 @@ jobs:
                   echo "::warning::skipping change ${n}: its branch does not exist"
                   continue
                 fi
-                git -C "$WS_DIR" diff --binary --no-ext-diff --no-textconv "$BASE_SHA" "refs/heads/${branch}" \
+                git -C "$WS_DIR" diff --no-ext-diff --no-textconv "$BASE_SHA" "refs/heads/${branch}" \
                   > "$out/changes/${id}.patch"
                 echo "change ${n}: $(git -C "$WS_DIR" diff --shortstat --no-ext-diff "$BASE_SHA" "refs/heads/${branch}")"
               done; }
