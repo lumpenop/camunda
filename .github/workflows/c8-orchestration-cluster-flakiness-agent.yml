@@ -504,6 +504,8 @@ jobs:
             "$patch" "$RUNNER_TEMP/agent/flaky-agent-iter${ITERATION}/flaky-fix-summary.md"
           allowed="^${SUITE_PATH}/(tests|pages|utils|resources)/|^${SUITE_PATH}/(fixtures|test-setup)\.ts$"
           mapfile -t files < <(git apply --numstat "$patch" | cut -f3)
+          # --numstat names only a rename's or copy's destination: judge its source too.
+          mapfile -t -O "${#files[@]}" files < <(sed -nE 's/^(rename|copy) from //p' "$patch")
           # Renames show as "old => new"; both sides must be allowed.
           # Tool configuration is looked up per directory (a tests/.prettierrc.cjs
           # or tests/package.json would be executed by the lint step below), so

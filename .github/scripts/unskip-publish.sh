@@ -144,7 +144,10 @@ publish_patch() {
   {
     echo "test: repair stale un-skipped tests (unskip ${VERSION}, ${CELL})"
     echo ""
-    jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("@"; "@\u200b") | .[0:400];
+    jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("@"; "@\u200b")
+             | gsub("#(?<d>[0-9])"; "#\u200b\(.d)")
+             | gsub("\\b(?<k>close|fix|resolve)(?<s>[sd]?|e[sd])(?<c>:?\\s+https?:)"; "\(.k)\u200b\(.s)\(.c)"; "i")
+             | .[0:400];
            [.root_cause, .fix] | map(select(. != null and . != "") | clean) | .[]' <<< "$meta" \
       | fold -s -w 72
     echo ""
@@ -324,7 +327,12 @@ jq -n \
   --arg reason "$reason" --argjson measured "$measured" --argjson reopened "$reopened" \
   --argjson after_measured "$after_measured" --arg not_run "$not_run" \
   --argjson meta "$meta" --argjson plan "$plan" --argjson markers "$markers" '
-  def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("@"; "@\u200b") | .[0:300];
+  # Mentions, issue refs and "Fixes <url>" are defused as nightly-fix-publish.sh
+  # does: this text lands in the PR body, and a merge would act on them.
+  def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("@"; "@\u200b")
+    | gsub("#(?<d>[0-9])"; "#\u200b\(.d)")
+    | gsub("\\b(?<k>close|fix|resolve)(?<s>[sd]?|e[sd])(?<c>:?\\s+https?:)"; "\(.k)\u200b\(.s)\(.c)"; "i")
+    | .[0:300];
   def note($m; $f; $n): [($m.tests // [])[]? | select(type == "object" and .file == $f and .test_name == $n)
                          | .note // empty | select(. != "") | clean] | first // "";
   {
