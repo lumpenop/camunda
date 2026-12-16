@@ -502,7 +502,8 @@ public final class EngineProcessors {
         processingState,
         writers,
         commandDistributionBehavior,
-        permissionsBehavior);
+        permissionsBehavior,
+        policyUpdateBehavior);
 
     ClockProcessors.addClockProcessors(
         typedRecordProcessors,
