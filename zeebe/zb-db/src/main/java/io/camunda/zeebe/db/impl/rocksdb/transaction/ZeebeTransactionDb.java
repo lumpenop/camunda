@@ -39,6 +39,7 @@ import org.rocksdb.Checkpoint;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.CompactRangeOptions;
+import org.rocksdb.FlushOptions;
 import org.rocksdb.ReadOptions;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
@@ -204,6 +205,18 @@ public class ZeebeTransactionDb<
       rocksDB.compactRange(defaultHandle, null, null, options);
     } catch (final RocksDBException e) {
       throw new ZeebeDbException("Failed to compact the database.", e);
+    }
+  }
+
+  /**
+   * Writes the memtable to an SST file and waits until it is done, instead of leaving the moment to
+   * RocksDB.
+   */
+  public void flush() {
+    try (final var options = new FlushOptions().setWaitForFlush(true)) {
+      rocksDB.flush(options, defaultHandle);
+    } catch (final RocksDBException e) {
+      throw new ZeebeDbException("Failed to flush the database.", e);
     }
   }
 
