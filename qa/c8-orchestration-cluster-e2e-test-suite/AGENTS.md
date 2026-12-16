@@ -1214,13 +1214,12 @@ leave out gets a placeholder reply and stays open — so answer every thread you
 verdict outside `accepted`, `rejected` and `left_open` is read as `left_open`, so a thread whose
 verdict you cannot spell exactly will never be resolved.
 
-### Why the PR is open and not a draft
+### Why the round marks the PR ready
 
-Copilot's automatic review never fires on a draft. A draft fix PR therefore sat untouched until a
-human marked it ready hours later, got its review then, and nobody went back to triage what the
-review said. So the fix agent now opens the PR **ready for review**, Copilot reviews it within a
-couple of minutes, and this agent answers that review inside the same run. By the time a person
-opens the PR, every Copilot thread already has a considered reply.
+Copilot never reviews a draft. The nightly fix PR opens as a draft, so the round marks it ready and
+requests Copilot, Copilot reviews it within a couple of minutes, and this agent answers that review
+inside the same run. The nightly workflow then returns the PR to draft until a person has read the
+diff. By the time a person opens the PR, every Copilot thread already has a considered reply.
 
 **One round, and one round only.** Do not wait for, or solicit, a second Copilot pass. The human
 reviewer's own review is what decides the next cycle — your job is to make their review cheap, not
