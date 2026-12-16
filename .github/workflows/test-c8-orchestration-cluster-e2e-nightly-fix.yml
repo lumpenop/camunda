@@ -270,6 +270,14 @@ jobs:
           done | jq -s 'add' > "$in/open-bugs.json"
           echo "open bugs: $(jq length "$in/open-bugs.json")"
 
+      - name: Move the base checkout out of the runner's home
+        if: false
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/oc-agent
+          mv base /srv/oc-agent/base
+          ln -s /srv/oc-agent/base base
+
       - name: Plan the verification
         if: false
         run: |
@@ -295,17 +303,28 @@ jobs:
           } >> base/.git/info/exclude
           echo "${fixes} fix change(s); H2 needed: ${h2}"
 
+      - name: Set up the test sandbox
+        if: false
+        run: |
+          set -euo pipefail
+          bash .github/scripts/oc-agent-sandbox-setup.sh "/srv/oc-agent/base/${SUITE_PATH}"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /opt/ms-playwright
+
       - name: Install suite dependencies and Playwright
         if: false
         run: |
           npm ci
           npx playwright install --with-deps chromium
 
+      - name: Check the test sandbox
+        if: false
+        run: bash .github/scripts/oc-agent-boundary-check.sh
+
       - name: Verify each fix
         if: false
         run: |
           mkdir -p "$RUNNER_TEMP/verify"
-          .github/scripts/nightly-fix-verify.sh "$GITHUB_WORKSPACE/base" "$RUNNER_TEMP/agent-output" \
+          .github/scripts/nightly-fix-verify.sh /srv/oc-agent/base "$RUNNER_TEMP/agent-output" \
             "$RUNNER_TEMP/inputs/test_specs.json" "$RUNNER_TEMP/verify/verify.json"
 
       - name: Scan the agent output for credentials

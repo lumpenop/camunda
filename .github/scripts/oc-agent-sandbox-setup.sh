@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Prepares the runner for an OC fix agent job (nightly fix, unskip verify)
-# before Claude Code starts.
+# Prepares the runner for an OC agent job (nightly fix, unskip verify,
+# flakiness, review response) before Claude Code starts, and the nightly fix
+# verify job before it runs the agent's tests.
 #
 # Claude Code runs as the runner user, which holds the model key and has
 # passwordless sudo, so no tool the agent may call can be allowed to run code it
@@ -9,6 +10,7 @@
 #   agent-ro <cmd> ...      read-only commands (git log, jq, unzip -p, ...)
 #   agent-lint <tool> ...   tsc, prettier and eslint with fixed flags (runner user)
 #   unskip-run-tests        the unskip cell's scoped Playwright run
+#   oc-agent-playwright     any Playwright run of the jobs (never the agent's)
 # The agent user has no credential, cannot read the runner user's home or
 # processes, cannot write to the workspace, and can reach nothing but loopback.
 #
@@ -49,6 +51,7 @@ sudo install -m 755 "$scripts/oc-agent-ro.sh" /usr/local/bin/agent-ro
 sudo install -m 755 "$scripts/oc-agent-lint.sh" /usr/local/bin/agent-lint
 sudo install -m 755 "$scripts/oc-agent-eslint.sh" /usr/local/bin/oc-agent-eslint
 sudo install -m 755 "$scripts/unskip-run-tests.sh" /usr/local/bin/unskip-run-tests
+sudo install -m 755 "$scripts/oc-agent-playwright.sh" /usr/local/bin/oc-agent-playwright
 sudo install -m 755 "$scripts/oc-agent-kill.sh" /usr/local/bin/oc-agent-kill
 sudo install -m 755 "$scripts/oc-agent-git.sh" /usr/local/bin/agent-git
 

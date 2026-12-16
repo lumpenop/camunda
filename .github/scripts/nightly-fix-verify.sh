@@ -6,7 +6,13 @@
 # Usage: nightly-fix-verify.sh <repo-root> <agent-output-dir> <test_specs.json> <out.json>
 #
 # <repo-root> is a clean checkout of the commit the agent branched from, with
-# main's start/stop-verify-env.sh already copied into the suite's scripts/.
+# main's start/stop-verify-env.sh already copied into the suite's scripts/, and
+# its suite set up as the sandbox's (oc-agent-sandbox-setup.sh): the tests run
+# as the sandbox user through oc-agent-playwright, never as this user, which
+# holds sudo and the job's runtime token. The environment still starts as this
+# user. LOCAL_TEST, CAMUNDA_AUTH_STRATEGY, CAMUNDA_BASIC_AUTH_USERNAME,
+# CAMUNDA_BASIC_AUTH_PASSWORD, INCLUDE_SLACK_REPORTER and VERSION are passed on
+# to the tests when set.
 # Writes {"<change id>": {"verify": ..., "detail": ...}} to <out.json>:
 #   verified        -- reproduced on the base, green with the change
 #   unverified      -- reproduced on the base, still red (or flaky) with the change
@@ -23,6 +29,14 @@ out="$4"
 suite="${repo}/qa/c8-orchestration-cluster-e2e-test-suite"
 checker="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/nightly-fix-check-patch.sh"
 meta="${out_dir}/fix-meta.json"
+
+if ! [ "$(cat /etc/oc-agent/suite 2>/dev/null)" -ef "$suite" ]; then
+  echo "::error::the sandbox is not set up for ${suite}"
+  exit 1
+fi
+# This user's own file: the tests write theirs in the sandbox user's run copy.
+report=$(mktemp)
+trap 'rm -f "$report"' EXIT
 
 echo '{}' > "$out"
 record() {
@@ -88,7 +102,7 @@ statuses() {
                   elif any($runs[]; .status == "flaky") then "flaky"
                   elif all($runs[]; .status == "expected") then "passed"
                   else "missing" end)}]
-    | from_entries' "${suite}/json-report/results.json" 2>/dev/null \
+    | from_entries' "$report" 2>/dev/null \
     || jq -cn --argjson tests "$tests_json" '[$tests[] | {key: "\(.file)::\(.test_name)", value: "missing"}] | from_entries'
 }
 
@@ -103,11 +117,11 @@ failures() {
                                 or (.expectedStatus // "passed") != "passed")
                        | "\($sp.file) › \((titles + [$sp.title]) | join(" › ")) [\(.projectName // "")]"),
                       (.suites[]? as $c | $c | walk(titles + [$c.title]));
-    [.suites[]? as $s | $s | walk([])] | unique' "${suite}/json-report/results.json" 2>/dev/null || echo '[]'
+    [.suites[]? as $s | $s | walk([])] | unique' "$report" 2>/dev/null || echo '[]'
 }
 
 run_family() {
-  local tests_json="$1" files=() pattern projects=() v2_stateless=false
+  local tests_json="$1" files=() pattern projects=() v2_stateless=false env_args=() name
   mapfile -t files < <(jq -r '[.[].file] | unique[]' <<< "$tests_json")
   # Titles are matched literally: --grep takes a regular expression.
   pattern=$(jq -r '[.[].test_name | gsub("(?<c>[.*+?^${}()|\\[\\]\\\\/])"; "\\\(.c)")] | join("|")' <<< "$tests_json")
@@ -116,11 +130,20 @@ run_family() {
     api) projects=(--project=api-tests --project=api-tests-subset) ;;
     *) projects=(--project=chromium --project=chromium-subset) ;;
   esac
-  rm -rf "${suite}/json-report"
+  for name in LOCAL_TEST CAMUNDA_AUTH_STRATEGY CAMUNDA_BASIC_AUTH_USERNAME CAMUNDA_BASIC_AUTH_PASSWORD \
+              INCLUDE_SLACK_REPORTER VERSION; do
+    [ -z "${!name+set}" ] || env_args+=(--env "${name}=${!name}")
+  done
   local rc=0
-  (cd "$suite" && V2_STATELESS_TESTS="$v2_stateless" npx playwright test "${projects[@]}" \
-     --grep "$pattern" --forbid-only "${files[@]}") || rc=$?
+  /usr/local/bin/oc-agent-playwright "${env_args[@]}" --env "V2_STATELESS_TESTS=${v2_stateless}" \
+    --report "$report" -- "${projects[@]}" --grep "$pattern" --forbid-only "${files[@]}" || rc=$?
   return "$rc"
+}
+
+# run_tests runs in a subshell, so its caller checks here that no process of
+# the sandbox user is left before it trusts anything the run produced.
+sandbox_clean() {
+  /usr/local/bin/oc-agent-kill || { echo "::error::processes of the sandbox user survived a test run"; exit 1; }
 }
 
 # Runs each family of the given tests in its own invocation and prints the
@@ -168,6 +191,7 @@ for group in "${groups[@]}"; do
 
     reset_base
     base=$(run_tests "$tests")
+    sandbox_clean
     echo "${id} on the base (${env} ${mode}): ${base}"
     # Only a failure seen on the base reproduces: a test that did not run there
     # proves nothing about the change.
@@ -191,6 +215,7 @@ for group in "${groups[@]}"; do
       continue
     fi
     after=$(run_tests "$tests")
+    sandbox_clean
     echo "${id} with the change (${env} ${mode}): ${after}"
     red=$(jq -r --argjson s "$after" '[.[] | select($s["\(.file)::\(.test_name)"] != "passed")
       | "\(.file) › \(.test_name): \($s["\(.file)::\(.test_name)"])"] | join("; ")' <<< "$tests")

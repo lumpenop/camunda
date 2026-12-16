@@ -507,7 +507,9 @@ jobs:
       api_rdbms_run_id: ${{ inputs.api_rdbms_run_id }}
       triage_run_url: ${{ inputs.triage_run_url }}
 
-  # Runs the agent's test code, so it holds no secret and no write token.
+  # Runs the agent's test code, so it holds no secret and no write token. The
+  # tests run as the sandbox user (oc-agent-sandbox-setup.sh), never as the
+  # runner user, which holds sudo and the job's runtime token.
   verify:
     name: Live Docker Verify (${{ inputs.version }})
     needs: [prepare, agent]
@@ -535,6 +537,14 @@ jobs:
           ref: ${{ needs.prepare.outputs.base_sha }}
           path: base
           persist-credentials: false
+
+      # The sandbox user cannot read the runner's home; `base` stays as a link.
+      - name: Move the base checkout out of the runner's home
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/oc-agent
+          mv base /srv/oc-agent/base
+          ln -s /srv/oc-agent/base base
 
       - name: Download the evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -588,12 +598,27 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up the test sandbox
+        if: steps.plan.outputs.fixes != '0'
+        run: |
+          set -euo pipefail
+          bash .github/scripts/oc-agent-sandbox-setup.sh "/srv/oc-agent/base/${SUITE_PATH}"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /opt/ms-playwright
+
       - name: Install suite dependencies and Playwright
         if: steps.plan.outputs.fixes != '0'
         working-directory: base/${{ env.SUITE_PATH }}
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /opt/ms-playwright
         run: |
           npm ci
           npx playwright install --with-deps chromium
+
+      # Fails the job if the sandbox the tests run in is open, or if a
+      # credential sits where the tests could reach it.
+      - name: Check the test sandbox
+        if: steps.plan.outputs.fixes != '0'
+        run: bash .github/scripts/oc-agent-boundary-check.sh
 
       - name: Verify each fix
         if: steps.plan.outputs.fixes != '0'
@@ -606,7 +631,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           mkdir -p "$RUNNER_TEMP/verify"
-          .github/scripts/nightly-fix-verify.sh "$GITHUB_WORKSPACE/base" "$RUNNER_TEMP/agent-output" \
+          .github/scripts/nightly-fix-verify.sh /srv/oc-agent/base "$RUNNER_TEMP/agent-output" \
             "$RUNNER_TEMP/inputs/test_specs.json" "$RUNNER_TEMP/verify/verify.json"
 
       - name: Upload the verdicts

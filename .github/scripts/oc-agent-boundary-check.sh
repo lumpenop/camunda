@@ -2,7 +2,8 @@
 # Fails an OC agent job right before the agent starts if the job can reach a
 # credential the agent must not have, or if the sandbox the agent's commands
 # run in (oc-agent-sandbox-setup.sh) is not closed. Run it as its own step,
-# with no secret in its environment.
+# with no secret in its environment. The nightly fix verify job runs it too,
+# before the agent's tests.
 #
 # Usage: oc-agent-boundary-check.sh
 set -uo pipefail
