@@ -349,6 +349,7 @@ public final class ZeebeRocksDbFactory<
         // setMemtablePrefixBloomSizeRatio which will create a separate index for prefixes, so
         // keeping the whole keys in the prefixes is still useful for efficient gets. think of
         // it as a two-tiered index
-        .setWholeKeyFiltering(true);
+        .setWholeKeyFiltering(true)
+        .setUniformCvThreshold(-1);
   }
 }
