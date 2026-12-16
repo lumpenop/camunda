@@ -1,20 +1,21 @@
-# description: Reusable workflow -- the agent step of the OC flakiness fix agent's
-#              Copilot review round. Claude Code drafts a reply per thread and the
+# description: Reusable workflow -- the agent step of the Copilot review round that
+#              the OC E2E suite's fix agents (nightly fix, flakiness fix) run on
+#              the PRs they open, called by c8-orchestration-cluster-review-round.yml. Claude Code drafts a reply per thread and the
 #              accepted changes in a job that holds only the model key, handed over
 #              by the caller's broker job through vault-wrapped-secrets (no Vault
 #              login, no GitHub credential), with a fixed tool allowlist. The
-#              caller's review-publish job checks and publishes the result.
+#              review round's publish job checks and publishes the result.
 # test location: /qa/c8-orchestration-cluster-e2e-test-suite
 # type: CI
 # owner: @camunda/test-automation-team
 ---
-name: C8 Orchestration Cluster - Flakiness Review Agent
+name: C8 Orchestration Cluster - Review Agent
 
 on:
   workflow_call:
     inputs:
       branch:
-        description: "The flaky-fix PR branch"
+        description: "The fix PR's branch"
         required: true
         type: string
       pr:
@@ -23,10 +24,8 @@ on:
       threads:
         required: true
         type: string
-      version:
-        required: true
-        type: string
-      spec:
+      subject:
+        description: 'What the PR is, completing "a fix for ...", e.g. "the flaky test `x.spec.ts` on 8.9"'
         required: true
         type: string
     secrets:
@@ -37,7 +36,7 @@ on:
         required: true
     outputs:
       job_id:
-        value: ${{ jobs.flaky-review-agent.outputs.job_id }}
+        value: ${{ jobs.review-agent.outputs.job_id }}
 
 permissions:
   contents: read
@@ -46,7 +45,7 @@ env:
   TEST_OWNER: '@camunda/test-automation-team'
 
 jobs:
-  flaky-review-agent:
+  review-agent:
     name: Answer the Copilot review
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -86,7 +85,7 @@ jobs:
       - name: Download what the review said
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: flaky-review-threads
+          name: review-threads
           path: /tmp
 
       - name: Setup Node.js
@@ -127,24 +126,23 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ inputs.pr }}
           THREAD_COUNT: ${{ inputs.threads }}
-          VERSION: ${{ inputs.version }}
-          SPEC: ${{ inputs.spec }}
+          SUBJECT: ${{ inputs.subject }}
         run: |
           set -uo pipefail
           ws_dir="${GITHUB_WORKSPACE}/pr"
           suite_dir="${ws_dir}/${SUITE_PATH}"
 
-          cp "${SUITE_PATH}"/AGENTS.md /tmp/flaky-agent-manual.md
+          cp "${SUITE_PATH}"/AGENTS.md /tmp/review-agent-manual.md
 
           threads=$(cat /tmp/copilot-threads.json)
           review_summary=$(cat /tmp/copilot-review-summary.md 2>/dev/null || echo "")
 
           prompt=$(cat <<EOF
-          You are the Camunda QA engineer who just opened PR #${PR_NUMBER} in ${REPO}: a fix for the
-          flaky test \`${SPEC}\` on ${VERSION}. Copilot has reviewed it. Answer that review now, in
+          You are the Camunda QA engineer who just opened PR #${PR_NUMBER} in ${REPO}: a fix for
+          ${SUBJECT}. Copilot has reviewed it. Answer that review now, in
           this run -- this is the ONLY automated round, and the human reviewer sees the result next.
 
-          Read "## Review-Response Agent" in /tmp/flaky-agent-manual.md before you start, and follow
+          Read "## Review-Response Agent" in /tmp/review-agent-manual.md before you start, and follow
           its "## Code Comments" section for any code comment you add or keep. It is the
           contract for this step, with two differences that OVERRIDE it here, because this workflow
           keeps you credential-free:
@@ -180,7 +178,7 @@ jobs:
              A change anywhere else is rejected by the publisher and costs the whole round, so if a
              suggestion needs one, treat it as rule 5 instead.
           4. REJECTED: the reply carries the concrete reason -- wrong, contradicts a repo
-             convention, already handled, or it would mask the very flake this PR exists to fix.
+             convention, already handled, or it would mask the very failure this PR exists to fix.
              A silent dismissal is not acceptable.
           5. TOO COMPLICATED, needs a maintainer's call, or valid but out of scope: say exactly
              that and why in the reply. This is the right outcome whenever the change would be
@@ -264,6 +262,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: flaky-review-round
+          name: review-round
           path: ${{ runner.temp }}/round
           retention-days: 7
