@@ -461,13 +461,16 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/agent-output"
           mkdir -p "$out"
-          jq -n --arg run "${RUN:-false}" --arg baseline "${BASELINE:-}" \
+          # No plan output means the cell never got as far as deciding whether it
+          # applies: leave "run" out, so the publisher reports it as blocked.
+          jq -n --arg run "${RUN:-}" --arg baseline "${BASELINE:-}" \
             --arg baseline_failed "${BASELINE_FAILED:-0}" --arg after "${AFTER:-}" \
             --arg after_failed "${AFTER_FAILED:-0}" --arg agent_step "${AGENT_STEP:-skipped}" \
             --arg start_sha "${START_SHA:-}" \
-            '{run: ($run == "true"), baseline: $baseline, after: $after,
-              baseline_failed: ($baseline_failed | tonumber), after_failed: ($after_failed | tonumber),
-              agent_step: $agent_step, start_sha: $start_sha}' > "$out/status.json"
+            '(if $run == "" then {} else {run: ($run == "true")} end)
+             + {baseline: $baseline, after: $after,
+                baseline_failed: ($baseline_failed | tonumber), after_failed: ($after_failed | tonumber),
+                agent_step: $agent_step, start_sha: $start_sha}' > "$out/status.json"
           cat "$out/status.json"
           for f in cell-plan.json unskip-meta.json change.patch; do
             if [ -f "$OUT/$f" ]; then

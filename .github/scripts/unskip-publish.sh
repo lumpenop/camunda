@@ -56,14 +56,23 @@ pushed=false
 push_blocked=false
 reason=""
 
-# Outcome of each test the PR un-skipped, from the final run: after the change
-# when there is one, else the baseline. A scope test name can be a describe
-# title, so it matches a spec's own title or any of its suites'.
-final_results="$in/baseline-results.json"
-[ -n "$after" ] && final_results="$in/after-results.json"
-measured='[]'
-if [ -f "$final_results" ] && jq -e '.suites' "$final_results" >/dev/null 2>&1; then
-  measured=$(jq -c --argjson plan "$plan" '
+# A run counts only when Playwright wrote a complete report: it parses, has no
+# collection or global errors, and ran at least one test. Anything else is no
+# measurement, never zero failures.
+report_ok() {
+  [ -f "$1" ] && jq -e '(.suites | type == "array") and ((.errors // []) | length == 0)
+    and (((.stats.expected // 0) + (.stats.unexpected // 0) + (.stats.flaky // 0)) > 0)' \
+    "$1" >/dev/null 2>&1
+}
+
+# Outcome of each test the PR un-skipped in one report. A scope test name can be
+# a describe title, so it matches a spec's own title or any of its suites'.
+measure() {
+  if ! [ -f "$1" ] || ! jq -e '.suites' "$1" >/dev/null 2>&1; then
+    echo '[]'
+    return
+  fi
+  jq -c --argjson plan "$plan" '
     def walk(titles): (.specs[]? | {file, ok, titles: (titles + [.title])}),
                       (.suites[]? as $c | $c | walk(titles + [$c.title]));
     [.suites[]? as $s | $s | walk([$s.title])] as $specs
@@ -74,7 +83,23 @@ if [ -f "$final_results" ] && jq -e '.suites' "$final_results" >/dev/null 2>&1; 
        | {file: $t.file, test_name: $t.test_name, bug: $t.bug,
           state: (if ($hits | length) == 0 then "not-run"
                   elif all($hits[]; .ok) then "green" else "red" end)}]
-  ' "$final_results")
+  ' "$1"
+}
+baseline_results="$in/baseline-results.json"
+after_results="$in/after-results.json"
+baseline_measured=$(measure "$baseline_results")
+after_measured=$(measure "$after_results")
+# The change may not make a test disappear: every test the baseline ran must
+# run again on the change.
+vanished=$(jq -rn --argjson b "$baseline_measured" --argjson a "$after_measured" '
+  [$b[] | select(.state != "not-run") as $t
+   | select(any($a[]; .file == $t.file and .test_name == $t.test_name and .state != "not-run") | not)
+   | "\($t.file) › \($t.test_name)"] | join("; ")')
+if report_ok "$baseline_results"; then
+  baseline_failed=$(jq -r '.stats.unexpected // 0' "$baseline_results")
+fi
+if report_ok "$after_results"; then
+  after_failed=$(jq -r '.stats.unexpected // 0' "$after_results")
 fi
 
 publish_patch() {
@@ -125,7 +150,12 @@ if [ "$run" = "true" ] && [ -s "$patch" ]; then
   if ! reason=$(bash "$scripts/nightly-fix-check-patch.sh" "$patch" fix); then
     echo "::warning::the agent's change for ${CELL} is refused: ${reason}"
     reason="refused: ${reason}"
-  elif [ "$after" = "green" ] || { [ "$after" = "red" ] && [ "$after_failed" -lt "$baseline_failed" ]; }; then
+  elif ! report_ok "$after_results"; then
+    reason="not pushed: the run on the change wrote no complete report"
+  elif [ -n "$vanished" ]; then
+    reason="not pushed: tests that ran on the baseline did not run on the change: ${vanished}"
+  elif [ "$after" = "green" ] \
+       || { [ "$after" = "red" ] && report_ok "$baseline_results" && [ "$after_failed" -lt "$baseline_failed" ]; }; then
     reason_file=$(mktemp)
     if (publish_patch); then
       pushed=true
@@ -147,13 +177,18 @@ elif [ "$run" != "true" ]; then
   verdict="not-applicable"
 elif [ "$pushed" = "true" ] || [ "$push_blocked" = "true" ]; then
   if [ "$after" = "green" ]; then verdict="fixed"; else verdict="partial"; fi
-elif [ "$baseline" = "green" ]; then
+elif [ "$baseline" = "green" ] && report_ok "$baseline_results"; then
   verdict="green"
 else
   verdict="blocked"
 fi
 # A green change that could not be pushed still reads "fixed": finalize reports
 # it as undelivered rather than verified.
+
+# The per-test outcomes, and the bugs reopened from them, describe what the
+# branch now holds: the change when it was pushed, else the baseline.
+measured="$baseline_measured"
+[ "$pushed" = "true" ] && measured="$after_measured"
 
 # Reopen the closed bug of a test the agent judged a product bug, only when the
 # workflow's run shows it still failing and the bug is a camunda/camunda issue.
@@ -214,6 +249,7 @@ jq -n \
   --arg agent_step "$agent_step" --argjson agent_reported "$agent_reported" \
   --arg verdict "$verdict" --argjson pushed "$pushed" --argjson push_blocked "$push_blocked" \
   --arg reason "$reason" --argjson measured "$measured" --argjson reopened "$reopened" \
+  --argjson after_measured "$after_measured" \
   --argjson meta "$meta" --argjson plan "$plan" '
   def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("@"; "@\u200b") | .[0:300];
   def note($m; $f; $n): [($m.tests // [])[]? | select(type == "object" and .file == $f and .test_name == $n)
@@ -238,6 +274,7 @@ jq -n \
                          elif ([$reopened[].issue_url] | index($t.bug)) then "product-bug"
                          else "still-red" end),
                note: note($meta; .file; .test_name)}],
+    tests_after: [$after_measured[] | {file, test_name, state}],
     manual_markers: [($meta.manual_markers // [])[]? | select(type == "object")
                      | {path: (.path | clean), line: ((.line | tonumber?) // 0),
                         outcome: (.outcome | clean), note: (.note // "" | clean)}],

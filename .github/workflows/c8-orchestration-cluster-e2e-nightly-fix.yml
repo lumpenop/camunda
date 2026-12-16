@@ -764,6 +764,7 @@ jobs:
         run: |
           set -euo pipefail
           verify="$RUNNER_TEMP/verify/verify.json"
+          mkdir -p "$(dirname "$verify")"
           [ -f "$verify" ] || echo '{}' > "$verify"
           NIGHTLY_RUN_URLS=""
           for id in $RUN_IDS; do

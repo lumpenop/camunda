@@ -11,7 +11,8 @@
 #   verified        -- reproduced on the base, green with the change
 #   unverified      -- reproduced on the base, still red (or flaky) with the change
 #   not-reproduced  -- green on the base: the change is not published
-#   skipped         -- nothing could be run (no matching test, environment down)
+#   skipped         -- nothing could be measured (no matching test, a test that
+#                      did not run on the base, environment down)
 # A single attempt each: there is no agent here to refine the change.
 set -uo pipefail
 
@@ -85,28 +86,40 @@ statuses() {
     || jq -cn --argjson tests "$tests_json" '[$tests[] | {key: "\(.file)::\(.test_name)", value: "missing"}] | from_entries'
 }
 
-run_tests() {
+run_family() {
   local tests_json="$1" files=() pattern projects=() v2_stateless=false
   mapfile -t files < <(jq -r '[.[].file] | unique[]' <<< "$tests_json")
   # Titles are matched literally: --grep takes a regular expression.
   pattern=$(jq -r '[.[].test_name | gsub("(?<c>[.*+?^${}()|\\[\\]\\\\/])"; "\\\(.c)")] | join("|")' <<< "$tests_json")
-  case "$(jq -r 'first.type' <<< "$tests_json")" in
+  case "$(jq -r 'first.family' <<< "$tests_json")" in
+    stateless) v2_stateless=true; projects=(--project=request-validation-tests) ;;
     api) projects=(--project=api-tests --project=api-tests-subset) ;;
     *) projects=(--project=chromium --project=chromium-subset) ;;
   esac
-  if [[ "${files[0]}" == v2-stateless-tests/* ]]; then
-    v2_stateless=true
-    projects=(--project=request-validation-tests)
-  fi
   rm -rf "${suite}/json-report"
   (cd "$suite" && V2_STATELESS_TESTS="$v2_stateless" npx playwright test "${projects[@]}" \
      --grep "$pattern" --forbid-only "${files[@]}") || true
 }
 
+# Runs each family of the given tests in its own invocation and prints the
+# merged statuses.
+run_tests() {
+  local tests_json merged='{}' family part
+  # One invocation selects one set of projects: request validation, API or e2e.
+  tests_json=$(jq -c 'map(. + {family: (if (.file | startswith("v2-stateless-tests/")) then "stateless"
+                                        elif .type == "api" then "api" else "e2e" end)})' <<< "$1")
+  for family in $(jq -r '[.[].family] | unique[]' <<< "$tests_json"); do
+    part=$(jq -c --arg f "$family" '[.[] | select(.family == $f)]' <<< "$tests_json")
+    run_family "$part" >&2
+    merged=$(jq -c --argjson a "$merged" --argjson b "$(statuses "$part")" -n '$a + $b')
+  done
+  echo "$merged"
+}
+
 # Elasticsearch groups first: an H2 group builds Camunda from source, the most
 # expensive step there is.
 mapfile -t groups < <(jq -r '[.[] | "\(.env) \(.mode)"] | unique | sort_by(startswith("h2")) | .[]' <<< "$plan")
-declare -A reproduced_any=() failed_after=() reproduced_set=()
+declare -A reproduced_any=() failed_after=() reproduced_set=() missing_base=()
 for group in "${groups[@]}"; do
   read -r env mode <<< "$group"
   echo "::group::Verify environment ${env} ${mode}"
@@ -129,10 +142,14 @@ for group in "${groups[@]}"; do
     [ "$(jq length <<< "$tests")" -gt 0 ] || continue
 
     reset_base
-    run_tests "$tests"
-    base=$(statuses "$tests")
+    base=$(run_tests "$tests")
     echo "${id} on the base (${env} ${mode}): ${base}"
-    repro=$(jq -c --argjson s "$base" '[.[] | select($s["\(.file)::\(.test_name)"] != "passed")]' <<< "$tests")
+    # Only a failure seen on the base reproduces: a test that did not run there
+    # proves nothing about the change.
+    unmeasured=$(jq -r --argjson s "$base" '[.[] | select($s["\(.file)::\(.test_name)"] == "missing")
+      | "\(.file) › \(.test_name)"] | join("; ")' <<< "$tests")
+    [ -z "$unmeasured" ] || missing_base[$id]="${missing_base[$id]:+${missing_base[$id]}; }${unmeasured}"
+    repro=$(jq -c --argjson s "$base" '[.[] | select($s["\(.file)::\(.test_name)"] | . == "failed" or . == "flaky")]' <<< "$tests")
     [ "$(jq length <<< "$repro")" -gt 0 ] || continue
     reproduced_any[$id]=1
     reproduced_set[$id]="${reproduced_set[$id]:-}$(jq -r '.[] | "\(.file) › \(.test_name)"' <<< "$repro")"$'\n'
@@ -141,8 +158,7 @@ for group in "${groups[@]}"; do
       failed_after[$id]="the change does not apply to the base"
       continue
     fi
-    run_tests "$tests"
-    after=$(statuses "$tests")
+    after=$(run_tests "$tests")
     echo "${id} with the change (${env} ${mode}): ${after}"
     red=$(jq -r --argjson s "$after" '[.[] | select($s["\(.file)::\(.test_name)"] != "passed")
       | "\(.file) › \(.test_name): \($s["\(.file)::\(.test_name)"])"] | join("; ")' <<< "$tests")
@@ -159,6 +175,8 @@ for id in "${!checked[@]}"; do
     record "$id" skipped "${failed_after[$id]}"
   elif [ -n "${failed_after[$id]:-}" ]; then
     record "$id" unverified "still red with the change: ${failed_after[$id]}"
+  elif [ -z "${reproduced_any[$id]:-}" ] && [ -n "${missing_base[$id]:-}" ]; then
+    record "$id" skipped "did not run on the unmodified base: ${missing_base[$id]}"
   elif [ -n "${reproduced_any[$id]:-}" ]; then
     record "$id" verified "red on the base, green with the change: $(printf '%s' "${reproduced_set[$id]}" | paste -sd ';' -)"
   else
