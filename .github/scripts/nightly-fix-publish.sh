@@ -247,14 +247,14 @@ if [ "${#fix_ids[@]}" -gt 0 ]; then
      && git_fetch --shallow-since="$(date -u -d '90 days ago' +%Y-%m-%d)" \
           "+refs/heads/${REUSE_BRANCH}:refs/remotes/origin/${REUSE_BRANCH}" "${BASE_SHA}" >&2; then
     git -C "$repo" checkout -q -B "$REUSE_BRANCH" "refs/remotes/origin/${REUSE_BRANCH}"
-    # A PR reopened by triage can be behind its base. Merge the base, never
-    # main: on a stable branch main would drag the next version in.
-    if git -C "$repo" merge -q --no-edit "$BASE_SHA" >&2; then
+    # A PR reopened by triage can be behind its base. Only a fast-forward to
+    # the base (never main) is taken: the reject-updates-using-merge-commit
+    # check fails a PR that carries a merge commit.
+    if git -C "$repo" merge -q --ff-only "$BASE_SHA" >&2; then
       reused=true
       branch="$REUSE_BRANCH"
     else
-      git -C "$repo" merge --abort || true
-      echo "::warning::${REUSE_BRANCH} does not merge ${TARGET_REF} cleanly; opening a new PR instead"
+      echo "::warning::${REUSE_BRANCH} and ${TARGET_REF} have diverged; opening a new PR instead"
     fi
   fi
   if [ "$reused" != true ]; then

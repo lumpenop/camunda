@@ -447,7 +447,9 @@ jobs:
           ref: ${{ github.sha }}
           path: .agent-tooling
           persist-credentials: false
-          sparse-checkout: .github/scripts/agent-output-secret-scan.sh
+          sparse-checkout: |
+            .github/scripts/agent-output-secret-scan.sh
+            .github/scripts/oc-agent-eslint.sh
           sparse-checkout-cone-mode: false
 
       - name: Download the patch
@@ -525,7 +527,7 @@ jobs:
             # Pinned to the suite-root configs from the starting commit, so no
             # config lookup can reach a file the patch added.
             npx prettier --config .prettierrc --no-editorconfig --write "${ts_files[@]}"
-            bash "$GITHUB_WORKSPACE/.github/scripts/oc-agent-eslint.sh" "${ts_files[@]}"
+            bash "$GITHUB_WORKSPACE/.agent-tooling/.github/scripts/oc-agent-eslint.sh" "${ts_files[@]}"
           fi
           npx tsc --noEmit
 
