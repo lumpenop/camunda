@@ -719,6 +719,26 @@ jobs:
           owner: camunda
           repositories: camunda
 
+      # Helm-side product bugs are filed in camunda-platform-helm with a token
+      # scoped to that repository only. If it can't be minted, those bugs are
+      # reported in the summary instead and the rest of the publish goes on.
+      - name: Generate GitHub App Token for camunda-platform-helm issues
+        id: helm-token
+        continue-on-error: true
+        uses: camunda/infra-global-github-actions/generate-github-app-token-from-vault-secrets@21e0a6167d8da9a1da3d5e186e345c89b638ea3d # generate-github-app-token-from-vault-secrets-2.0.0
+        with:
+          github-app-id-vault-key: GITHUB_APP_ID
+          github-app-id-vault-path: secret/data/products/qa/ci/github.com/apps/camunda/qa-processes
+          github-app-private-key-vault-key: GITHUB_APP_SECRET
+          github-app-private-key-vault-path: secret/data/products/qa/ci/github.com/apps/camunda/qa-processes
+          vault-auth-method: jwt
+          vault-auth-jwt-role: ${{ secrets.VAULT_JWT_ROLE }}
+          vault-auth-jwt-path: ${{ secrets.VAULT_JWT_PATH }}
+          vault-auth-jwt-audience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          vault-url: ${{ secrets.VAULT_ADDR }}
+          owner: camunda
+          repositories: camunda-platform-helm
+
       - name: Ensure failing-test-fix label exists
         env:
           GH_TOKEN: ${{ steps.github-token.outputs.token }}
@@ -731,6 +751,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.github-token.outputs.token }}
           TOKEN: ${{ steps.github-token.outputs.token }}
+          HELM_GH_TOKEN: ${{ steps.helm-token.outputs.token }}
           REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
           TARGET_REF: ${{ needs.prepare.outputs.target_ref }}

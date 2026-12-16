@@ -604,15 +604,13 @@ templates.
 >> regression. The workflow computes the fingerprint, dedupes on it, files, reopens or reuses the
 >> issue, adds missing labels and fills in your skip annotation. Write that annotation as
 >> `// Skipped due to bug #{{BUG:<id>}}: {{BUG_URL:<id>}}`, with the `id` of the `product_bugs`
->> entry, and put the skip in its own change of kind `skip`. Only issues in `camunda/camunda` are
->> filed; for a Helm bug, say so in the change body and leave the test unskipped. Steps 1, 2, 4 and
->> 5 below are written for the agents that do have `gh`.
+>> entry, and put the skip in its own change of kind `skip`. For a Helm bug, set `repo` to
+>> `camunda/camunda-platform-helm` and write the body with that repo's headings (see the template
+>> table above); the workflow files it there with its own token and the skip works the same way.
+>> Steps 1, 2, 4 and 5 below are written for the agents that do have `gh`.
 >
-> **Token:** use the default `GH_TOKEN` (the qa-processes App token) for ALL `gh` calls FIRST —
-> filing/searching issues in `camunda/camunda` and Gate B lookups; qa-processes generally already
-> has the access. ONLY if a call fails (e.g. filing in a different repo such as
-> `camunda/camunda-platform-helm`) retry the SAME command once with the fallback PAT
-> `GH_TOKEN="$GH_PAT" gh ...`. Always qa-processes first; the PAT is a backup.
+> **Token:** the qa-processes GitHub App token, for `camunda/camunda` and
+> `camunda/camunda-platform-helm` alike. There is no PAT fallback.
 
 1. **Compute the fingerprint** — `sha256` of `<version>::<file>::<test_name>`, first 8 chars (MUST
    match the triage dispatcher exactly so it can suppress re-dispatch):
@@ -1100,6 +1098,7 @@ these keys:
   "product_bugs": [
     {
       "id": "operate-vars-scroll",
+      "repo": "camunda/camunda",
       "file": "tests/operate/variables.spec.ts",
       "test_name": "Scroll the variables list",
       "title": "operate: the variable list is no longer scrollable (nightly 8.10)",
@@ -1135,10 +1134,14 @@ these keys:
   `/tmp/test_specs.json`. Live Docker Verify runs exactly these.
 
 **`product_bugs`** — one draft per issue; a skip change refers to it through its annotation
-(`{{BUG:<id>}}`). `file` and `test_name` must be a dispatched test: the workflow computes the
+(`{{BUG:<id>}}`). `repo` is `camunda/camunda` (the default when left out) or
+`camunda/camunda-platform-helm` for a chart or deploy-config bug (see "Ownership routing"); any
+other repo is dropped. `file` and `test_name` must be a dispatched test: the workflow computes the
 fingerprint from them, as the triage dispatcher does. `labels` follow "Labels for the issue";
-labels outside those categories are dropped, and `kind/bug` and `qa/automation-found` are always
-added. `reuse_issue` is the number of an open, human-filed `kind/bug` issue from
+labels outside those categories are dropped, and `kind/bug` is always added, plus
+`qa/automation-found` in `camunda/camunda`. A Helm issue is linked from the skip PR as
+`camunda/camunda-platform-helm#N`. If the Helm token can't be minted in a run, the bug is
+listed in the job summary unfiled and its skip change is not opened. `reuse_issue` is the number of an open, human-filed `kind/bug` issue from
 `/tmp/open-bugs.json` that already reports the same regression, or `null`. `component`,
 `severity`, `affects`, `undetermined_fields`, `root_cause`, `suspect_commit` and `skipped_tests`
 are shown in the Slack thread and the job summary, so the owning team is named there.

@@ -6,8 +6,9 @@
 # Usage: nightly-fix-publish.sh <repo-root> <agent-output-dir> <verify.json> <test_specs.json> <out.json>
 #
 # <repo-root> is a checkout of BASE_SHA without stored credentials; pushes
-# authenticate through GIT_PUSH_HEADER. Environment: GH_TOKEN, GIT_PUSH_HEADER,
-# REPO, VERSION, TARGET_REF, BASE_SHA, REUSE_PR, REUSE_BRANCH, RUN_URL,
+# authenticate through GIT_PUSH_HEADER. Environment: GH_TOKEN, HELM_GH_TOKEN
+# (issues in camunda/camunda-platform-helm; optional), GIT_PUSH_HEADER, REPO,
+# VERSION, TARGET_REF, BASE_SHA, REUSE_PR, REUSE_BRANCH, RUN_URL,
 # TRIAGE_RUN_URL, NIGHTLY_RUN_URLS.
 #
 # Everything the agent wrote is data here: the scripts check each patch, take
@@ -57,16 +58,25 @@ has_patch() { [ -f "${out_dir}/changes/$1.patch" ]; }
 
 label_ok='^(kind/bug|qa/automation-found|component/[a-z0-9-]+|severity/[a-z]+|likelihood/[a-z]+|affects/[0-9]+\.[0-9]+)$'
 
+# The repositories a product bug may be filed in, each with its own App token:
+# camunda/camunda for the product, camunda/camunda-platform-helm for chart and
+# deploy-config bugs.
+helm_repo="camunda/camunda-platform-helm"
+bug_repo=""
+gh_bug() {
+  if [ "$bug_repo" = "$helm_repo" ]; then GH_TOKEN="${HELM_GH_TOKEN:-}" gh "$@"; else gh "$@"; fi
+}
+
 # Adds the labels of categories the issue does not carry yet: never replaces a
 # label a person set.
 add_missing_labels() {
   local number="$1" wanted="$2" present
-  present=$(gh api "repos/${REPO}/issues/${number}" --jq '[.labels[].name]') || return 0
+  present=$(gh_bug api "repos/${bug_repo}/issues/${number}" --jq '[.labels[].name]') || return 0
   jq -r --argjson p "$present" '.[] | select((split("/")[0] + "/") as $cat
     | ($p | map(startswith($cat)) | any) | not)' <<< "$wanted" \
     | while IFS= read -r l; do
-        gh api "repos/${REPO}/issues/${number}/labels" -f "labels[]=${l}" --silent \
-          || echo "::warning::could not add ${l} to #${number}"
+        gh_bug api "repos/${bug_repo}/issues/${number}/labels" -f "labels[]=${l}" --silent \
+          || echo "::warning::could not add ${l} to ${bug_repo}#${number}"
       done
 }
 
@@ -74,7 +84,7 @@ seen_comment() {
   printf 'Seen again by the orchestration-cluster nightly fix agent on %s.\n\n%s' "$VERSION" "$(runs_md)"
 }
 
-declare -A bug_number=() bug_url=()
+declare -A bug_number=() bug_url=() bug_ref=()
 mapfile -t bug_ids < <(jq -r '(.product_bugs // [])[] | select(type == "object") | .id // empty' "$meta")
 for bid in "${bug_ids[@]}"; do
   [[ "$bid" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || { drop "bug:${bid}" "invalid bug id"; continue; }
@@ -86,31 +96,47 @@ for bid in "${bug_ids[@]}"; do
     drop "bug:${bid}" "names a test that was not dispatched"
     continue
   fi
+  bug_repo=$(jq -r --arg d "$REPO" '.repo // $d' <<< "$pb")
+  case "$bug_repo" in
+    "$REPO") ;;
+    "$helm_repo")
+      if [ -z "${HELM_GH_TOKEN:-}" ]; then
+        drop "bug:${bid}" "no token for ${helm_repo} in this run"
+        continue
+      fi
+      ;;
+    *)
+      drop "bug:${bid}" "names ${bug_repo}, where the workflow does not file bugs"
+      continue
+      ;;
+  esac
   fp=$(printf '%s::%s::%s' "$VERSION" "$file" "$test_name" | sha256sum | cut -c1-8)
-  labels=$(jq -c --arg re "$label_ok" '[(.labels // [])[] | strings | select(test($re))]
-    + ["kind/bug", "qa/automation-found"] | unique' <<< "$pb")
+  # qa/automation-found exists in camunda/camunda only.
+  labels=$(jq -c --arg re "$label_ok" --arg helm "$([ "$bug_repo" = "$helm_repo" ] && echo true)" '
+    [(.labels // [])[] | strings | select(test($re))] + ["kind/bug", "qa/automation-found"] | unique
+    | if $helm == "true" then map(select(. != "qa/automation-found")) else . end' <<< "$pb")
   marker="Fingerprint: nightly-product-bug fp=${fp}"
 
-  existing=$(gh api -X GET search/issues -f q="\"nightly-product-bug fp=${fp}\" repo:${REPO} is:issue" \
+  existing=$(gh_bug api -X GET search/issues -f q="\"nightly-product-bug fp=${fp}\" repo:${bug_repo} is:issue" \
     --jq '.items[0] // empty | {number, state, html_url}' 2>/dev/null || echo "")
   action=""
   if [ -n "$existing" ]; then
     number=$(jq -r .number <<< "$existing")
     if [ "$(jq -r .state <<< "$existing")" = "closed" ]; then
-      gh api -X PATCH "repos/${REPO}/issues/${number}" -f state=open --silent && action="reopened"
+      gh_bug api -X PATCH "repos/${bug_repo}/issues/${number}" -f state=open --silent && action="reopened"
     else
       action="reused"
     fi
   else
     reuse=$(jq -r '.reuse_issue // empty | tostring' <<< "$pb")
     if [[ "$reuse" =~ ^[0-9]+$ ]] \
-       && [ "$(gh api "repos/${REPO}/issues/${reuse}" \
+       && [ "$(gh_bug api "repos/${bug_repo}/issues/${reuse}" \
               --jq 'select(.state == "open" and .pull_request == null and any(.labels[]; .name == "kind/bug")) | .number' \
               2>/dev/null)" = "$reuse" ]; then
       number="$reuse"
-      body=$(gh api "repos/${REPO}/issues/${number}" --jq '.body // ""')
+      body=$(gh_bug api "repos/${bug_repo}/issues/${number}" --jq '.body // ""')
       printf '%s\n\n%s\n' "$body" "$marker" > "${work}/body.md"
-      gh api -X PATCH "repos/${REPO}/issues/${number}" -F "body=@${work}/body.md" --silent \
+      gh_bug api -X PATCH "repos/${bug_repo}/issues/${number}" -F "body=@${work}/body.md" --silent \
         && action="linked"
     fi
   fi
@@ -121,22 +147,30 @@ for bid in "${bug_ids[@]}"; do
       printf '\n\n%s\n' "$marker"; } > "${work}/body.md"
     args=(-f "title=${title}" -F "body=@${work}/body.md")
     while IFS= read -r l; do args+=(-f "labels[]=${l}"); done < <(jq -r '.[]' <<< "$labels")
-    if number=$(gh api "repos/${REPO}/issues" "${args[@]}" --jq .number); then
+    # A label the repository does not define fails the whole call (an
+    # affects/<X.Y> that is not created yet): file with kind/bug, then add the
+    # rest one by one.
+    if number=$(gh_bug api "repos/${bug_repo}/issues" "${args[@]}" --jq .number 2>/dev/null) \
+       || number=$(gh_bug api "repos/${bug_repo}/issues" -f "title=${title}" -F "body=@${work}/body.md" \
+                     -f "labels[]=kind/bug" --jq .number); then
       action="filed"
+      add_missing_labels "$number" "$labels"
     else
-      drop "bug:${bid}" "the issue could not be filed"
+      drop "bug:${bid}" "the issue could not be filed in ${bug_repo}"
       continue
     fi
   else
-    seen_comment | gh api "repos/${REPO}/issues/${number}/comments" -F body=@- --silent || true
+    seen_comment | gh_bug api "repos/${bug_repo}/issues/${number}/comments" -F body=@- --silent || true
     add_missing_labels "$number" "$labels"
   fi
   bug_number[$bid]="$number"
-  bug_url[$bid]="https://github.com/${REPO}/issues/${number}"
-  echo "product bug ${bid}: ${action} #${number}"
+  bug_url[$bid]="https://github.com/${bug_repo}/issues/${number}"
+  if [ "$bug_repo" = "$REPO" ]; then bug_ref[$bid]="#${number}"; else bug_ref[$bid]="${bug_repo}#${number}"; fi
+  echo "product bug ${bid}: ${action} ${bug_repo}#${number}"
   add product_bugs "$(jq -c --arg n "$number" --arg u "${bug_url[$bid]}" --arg a "$action" --arg fp "$fp" \
+    --arg r "$bug_repo" \
     '{id, component, severity, affects, undetermined_fields, root_cause, suspect_commit, skipped_tests,
-      repo: "camunda/camunda", issue_number: ($n | tonumber), issue_url: $u, action: $a, fingerprint: $fp}' <<< "$pb")"
+      repo: $r, issue_number: ($n | tonumber), issue_url: $u, action: $a, fingerprint: $fp}' <<< "$pb")"
 done
 
 # --- Branches and PRs ---------------------------------------------------------
@@ -284,7 +318,8 @@ while IFS= read -r id; do
       missing="$ref"
       break
     fi
-    sed -i -E "/^\+/ s#\{\{BUG:${ref}\}\}#${bug_number[$ref]}#g; /^\+/ s#\{\{BUG_URL:${ref}\}\}#${bug_url[$ref]}#g" "${work}/${id}.patch"
+    # "#{{BUG:x}}" takes the repo-qualified ref, so a Helm bug never reads as a camunda/camunda number.
+    sed -i -E "/^\+/ s|#\{\{BUG:${ref}\}\}|${bug_ref[$ref]}|g; /^\+/ s|\{\{BUG:${ref}\}\}|${bug_number[$ref]}|g; /^\+/ s|\{\{BUG_URL:${ref}\}\}|${bug_url[$ref]}|g" "${work}/${id}.patch"
   done < <(grep -oE '\{\{BUG(_URL)?:[a-z0-9-]+\}\}' "${out_dir}/changes/${id}.patch" | sed -E 's/.*:([a-z0-9-]+)\}\}/\1/' | sort -u)
   if [ -n "$missing" ]; then
     drop "$id" "bug ${missing} has no issue"
@@ -299,13 +334,17 @@ if [ "${#skip_ids[@]}" -gt 0 ]; then
   git -C "$repo" checkout -q -b "$branch"
   mapfile -t applied < <(apply_changes skip "${skip_ids[@]}")
   if [ "${#applied[@]}" -gt 0 ] && git_push "HEAD:refs/heads/${branch}" >&2; then
-    issues=$(for b in "${!bug_number[@]}"; do echo "#${bug_number[$b]}"; done | sort -u | paste -sd ' ' -)
+    issues=$(for b in "${!bug_number[@]}"; do echo "${bug_ref[$b]}"; done | sort -u | paste -sd ' ' -)
     title="test: skip nightly ${VERSION} tests pending bug ${issues%% *}"
     { printf 'Skips tests that fail on `%s` because of a confirmed product bug, written by the nightly fix agent. Each skip names its issue; remove it when the issue is closed.\n\n' "$TARGET_REF"
       for id in "${applied[@]}"; do change_md "$id"; done
       printf '## Runs\n\n'; runs_md
       printf '\n## Related issues\n\n'
-      for b in "${!bug_number[@]}"; do echo "relates to #${bug_number[$b]}"; done | sort -u; } > "${work}/pr.md"
+      for b in "${!bug_number[@]}"; do echo "relates to ${bug_ref[$b]}"; done | sort -u
+      # The release-notes gate reads only camunda/camunda issues.
+      if ! grep -q '^#' <<< "$(printf '%s\n' "${bug_ref[@]}")"; then
+        echo "- [x] This PR does not need a linked issue (no tracked issue, or it is tracked in another repository)"
+      fi; } > "${work}/pr.md"
     if number=$(open_pr "$branch" "$title" "${work}/pr.md"); then
       add prs "$(jq -cn --argjson n "$number" --arg b "$branch" --arg repo "$REPO" \
         --argjson ids "$(printf '%s\n' "${applied[@]}" | jq -R . | jq -sc .)" --slurpfile m "$meta" '
