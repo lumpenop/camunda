@@ -119,18 +119,20 @@ jobs:
           git -C "$WS_DIR" log --oneline -1
           echo "start_sha=$(git -C "$WS_DIR" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-          # The environment builds the distribution (H2) or runs the compose
-          # file (Elasticsearch) from this checkout, as the runner user, in the
-          # job that later holds the model key. Only code the base branch
-          # already has may run there: the branch may change test code alone.
+          # This job runs the branch's build, compose file, lint config and
+          # installed tooling as the runner user, which later holds the model
+          # key. Only code the base branch already has may run there: the branch
+          # may differ from its merge base in the agent's test sources alone.
           git -C "$WS_DIR" fetch --quiet --no-tags \
             --shallow-since="$(date -u -d '30 days ago' +%Y-%m-%d)" \
             origin "+refs/heads/${BASE_REF}:refs/remotes/origin/base" || true
           trusted=false
+          tests=()
+          for p in tests pages utils resources v2-stateless-tests fixtures.ts test-setup.ts; do
+            tests+=(":(exclude)${SUITE_PATH}/${p}")
+          done
           if mb=$(git -C "$WS_DIR" merge-base HEAD origin/base 2>/dev/null) \
-             && git -C "$WS_DIR" diff --quiet "$mb" HEAD -- . ":(exclude)${SUITE_PATH}" \
-             && git -C "$WS_DIR" diff --quiet "$mb" HEAD -- "${SUITE_PATH}/config" "${SUITE_PATH}/scripts" \
-                  "${SUITE_PATH}/package.json" "${SUITE_PATH}/package-lock.json" "${SUITE_PATH}/.nvmrc"; then
+             && git -C "$WS_DIR" diff --quiet "$mb" HEAD -- . "${tests[@]}"; then
             trusted=true
           fi
           echo "env_trusted=${trusted}" >> "$GITHUB_OUTPUT"
@@ -247,7 +249,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$ENV_TRUSTED" != true ]; then
-            echo "::error::the branch changes files outside the suite's test code, or its merge base with the base branch is not in the last 30 days; not building or starting the environment from it"
+            echo "::error::the branch changes files outside the suite's test sources, or its merge base with the base branch is not in the last 30 days; not running its code in this job"
             exit 1
           fi
           ./scripts/start-verify-env.sh "$DATABASE" "$TASKLIST_MODE"
@@ -312,11 +314,21 @@ jobs:
       # from the branch or the agent as the runner user.
       - name: Unwrap the agent's secrets
         id: unwrap
-        if: ${{ steps.need.outputs.agent == 'true' }}
+        if: ${{ steps.need.outputs.agent == 'true' && steps.ws.outputs.env_trusted == 'true' }}
         uses: camunda/infra-global-github-actions/vault-wrapped-secrets/unwrap@9547751e1748d096c559639f012fd6c20315e8ab # vault-wrapped-secrets-1.0.3
         with:
           vault-url: ${{ secrets.VAULT_ADDR }}
           wrap-token: ${{ secrets.WRAP_TOKEN }}
+
+      # The final run copies every file in the workspace, but the export takes
+      # only what git sees: a file the agent hides with its own .gitignore would
+      # pass that run and then be missing from the pushed change.
+      - name: Record the ignored files before the agent
+        if: ${{ steps.need.outputs.agent == 'true' }}
+        run: |
+          set -euo pipefail
+          git -C "$WS_DIR" ls-files --others --ignored --exclude-standard --directory -z -- "$SUITE_PATH" \
+            | sort -z > "$RUNNER_TEMP/ignored-before"
 
       - name: Seed the result manifest
         if: ${{ steps.need.outputs.agent == 'true' }}
@@ -437,6 +449,12 @@ jobs:
           # credential scan: stderr goes to a private runner file never uploaded.
           (umask 077 && : >> "$RUNNER_TEMP/export-stderr.log")
           exec 2>>"$RUNNER_TEMP/export-stderr.log"
+          git -C "$WS_DIR" ls-files --others --ignored --exclude-standard --directory -z -- "$SUITE_PATH" \
+            | sort -z > "$RUNNER_TEMP/ignored-after"
+          if ! cmp -s "$RUNNER_TEMP/ignored-before" "$RUNNER_TEMP/ignored-after"; then
+            echo "::error::the agent wrote files git ignores, so the export would differ from what the final run tests"
+            exit 1
+          fi
           git -C "$WS_DIR" add -A
           git -C "$WS_DIR" diff --cached --no-ext-diff --no-textconv "$START_SHA" > "$OUT/change.patch"
           # --shortstat: file names are the agent's, and this log is not scanned.
