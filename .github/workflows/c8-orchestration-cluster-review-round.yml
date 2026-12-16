@@ -508,9 +508,11 @@ jobs:
             done
           done
           added=$(grep -E '^\+' "$patch" | grep -vE '^\+\+\+ ' || true)
-          # Any modifier chain: test.only, describe.parallel.skip, ...
-          if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(skip|fixme|only)\b' <<< "$added"; then
-            fail "the round adds test.skip, test.fixme or .only"
+          # Any modifier chain: test.only, describe.parallel.skip, ... test.fail()
+          # and the testInfo forms hide a failure or skip the test from its body,
+          # and the round runs no test that would notice.
+          if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(skip|fixme|only|fail)\b|\b(testInfo|info\(\))\.(skip|fixme|fail)\b' <<< "$added"; then
+            fail "the round adds test.skip, test.fixme, test.fail, .only or a testInfo skip"
           fi
           if grep -qE 'configure\([^)]*retries' <<< "$added" \
              || { grep -qE 'configure\(' <<< "$added" && grep -qE '^\+\s*retries\s*:' <<< "$added"; }; then

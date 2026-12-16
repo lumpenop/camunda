@@ -483,8 +483,9 @@ jobs:
           done
           added=$(grep -E '^\+' "$patch" | grep -vE '^\+\+\+ ' || true)
           # Any modifier chain: test.only, test.describe.serial.only, describe.parallel.skip, ...
-          if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(skip|fixme|only)\b' <<< "$added"; then
-            echo "::error::the patch adds test.skip, test.fixme or .only"
+          # test.fail() and the testInfo forms hide a failure or skip from the body.
+          if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(skip|fixme|only|fail)\b|\b(testInfo|info\(\))\.(skip|fixme|fail)\b' <<< "$added"; then
+            echo "::error::the patch adds test.skip, test.fixme, test.fail, .only or a testInfo skip"
             exit 1
           fi
           if grep -qE '^(new file|new|old) mode 120000' "$patch"; then

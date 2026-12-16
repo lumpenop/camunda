@@ -154,9 +154,12 @@ for group in "${groups[@]}"; do
       | "\(.file) › \(.test_name)"] | join("; ")' <<< "$tests")
     [ -z "$unmeasured" ] || missing_base[$id]="${missing_base[$id]:+${missing_base[$id]}; }${unmeasured}"
     repro=$(jq -c --argjson s "$base" '[.[] | select($s["\(.file)::\(.test_name)"] | . == "failed" or . == "flaky")]' <<< "$tests")
-    [ "$(jq length <<< "$repro")" -gt 0 ] || continue
-    reproduced_any[$id]=1
-    reproduced_set[$id]="${reproduced_set[$id]:-}$(jq -r '.[] | "\(.file) › \(.test_name)"' <<< "$repro")"$'\n'
+    if [ "$(jq length <<< "$repro")" -gt 0 ]; then
+      reproduced_any[$id]=1
+      reproduced_set[$id]="${reproduced_set[$id]:-}$(jq -r '.[] | "\(.file) › \(.test_name)"' <<< "$repro")"$'\n'
+    fi
+    # The change runs in every environment it names, also where the base was
+    # green: a shared helper fixed for one can break another.
 
     if ! git -C "$repo" apply "${out_dir}/changes/${id}.patch"; then
       failed_after[$id]="the change does not apply to the base"

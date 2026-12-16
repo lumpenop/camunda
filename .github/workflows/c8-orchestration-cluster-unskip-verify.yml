@@ -280,6 +280,8 @@ jobs:
             jq -r '.[] | select(.push_blocked != true and .push_blocked_reason) |
               "- ⚠️ `\(.cell)`: the agent changed the tests, but the change was not pushed: " +
               "\(.push_blocked_reason)."' /tmp/cells.json
+            jq -r '.[] | select(.not_run) |
+              "- ⚠️ `\(.cell)`: these un-skipped tests did not run here, so the cell is not green: \(.not_run)."' /tmp/cells.json
             jq -r '[.[] | .reopened[]?] | unique_by(.issue_url)[] |
               "- 🐞 \(.issue_url): still failing, judged a product bug" +
               (if .was == "closed" then "; reopened" else "" end)' /tmp/cells.json

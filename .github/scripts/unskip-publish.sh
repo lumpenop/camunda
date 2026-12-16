@@ -112,9 +112,12 @@ vanished=$(jq -rn --argjson b "$(inventory "$baseline_results")" --argjson a "$(
   ($b - $a) | .[0:10] | join("; ")')
 # Playwright's exit status says green; the per-test results must agree, since
 # a test under test.fail() or skipped exits 0 without passing.
-red_in() { jq '[.[] | select(.state == "red")] | length' <<< "$1"; }
-if [ "$after" = "green" ] && [ "$(red_in "$after_measured")" -gt 0 ]; then after=red; fi
-if [ "$baseline" = "green" ] && [ "$(red_in "$baseline_measured")" -gt 0 ]; then baseline=red; fi
+# A test that did not run (filtered out, or skipped at run time) has not
+# passed either: every un-skipped test of the cell must be green.
+not_green_in() { jq '[.[] | select(.state != "green")] | length' <<< "$1"; }
+not_run_in() { jq -r '[.[] | select(.state == "not-run") | "\(.file) › \(.test_name)"] | join("; ")' <<< "$1"; }
+if [ "$after" = "green" ] && [ "$(not_green_in "$after_measured")" -gt 0 ]; then after=red; fi
+if [ "$baseline" = "green" ] && [ "$(not_green_in "$baseline_measured")" -gt 0 ]; then baseline=red; fi
 # Failed runs, counting a run under test.fail() as failed.
 failed_count() {
   jq '[.. | objects | select(has("expectedStatus") and has("status")) | select(.status != "skipped")
@@ -196,6 +199,11 @@ if [ "$run" = "true" ] && [ -s "$patch" ]; then
   fi
 fi
 
+not_run=""
+if [ "$run" = "true" ] && [ "$unknown" != "true" ]; then
+  if [ "$pushed" = "true" ]; then not_run=$(not_run_in "$after_measured"); else not_run=$(not_run_in "$baseline_measured"); fi
+fi
+
 if [ "$unknown" = "true" ]; then
   verdict="blocked"
 elif [ "$run" != "true" ]; then
@@ -274,7 +282,7 @@ jq -n \
   --arg agent_step "$agent_step" --argjson agent_reported "$agent_reported" \
   --arg verdict "$verdict" --argjson pushed "$pushed" --argjson push_blocked "$push_blocked" \
   --arg reason "$reason" --argjson measured "$measured" --argjson reopened "$reopened" \
-  --argjson after_measured "$after_measured" \
+  --argjson after_measured "$after_measured" --arg not_run "$not_run" \
   --argjson meta "$meta" --argjson plan "$plan" '
   def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("@"; "@\u200b") | .[0:300];
   def note($m; $f; $n): [($m.tests // [])[]? | select(type == "object" and .file == $f and .test_name == $n)
@@ -300,6 +308,7 @@ jq -n \
                          else "still-red" end),
                note: note($meta; .file; .test_name)}],
     tests_after: [$after_measured[] | {file, test_name, state}],
+    not_run: (if $not_run == "" then null else ($not_run | clean) end),
     manual_markers: [($meta.manual_markers // [])[]? | select(type == "object")
                      | {path: (.path | clean), line: ((.line | tonumber?) // 0),
                         outcome: (.outcome | clean), note: (.note // "" | clean)}],
