@@ -229,10 +229,17 @@ jobs:
           status=0
           unskip-run-tests || status=$?
           mkdir -p "$OUT/baseline" "$RUNNER_TEMP/baseline-report"
-          cp /home/agent/run/json-report/results.json "$OUT/baseline/results.json" 2>/dev/null || true
+          # The run directory is the test code's: read it as the agent user, so a
+          # symlink there cannot reach a runner-only file, and drop symlinks from
+          # the copy, since the artifact upload would follow them as the runner.
+          # shellcheck disable=SC2024 # only the read needs the agent user
+          sudo -n -u agent cat /home/agent/run/json-report/results.json > "$OUT/baseline/results.json" 2>/dev/null \
+            || rm -f "$OUT/baseline/results.json"
           for d in html-report test-results; do
-            [ ! -d "/home/agent/run/$d" ] || cp -R "/home/agent/run/$d" "$RUNNER_TEMP/baseline-report/$d"
+            sudo -n -u agent tar -C /home/agent/run -cf - "$d" 2>/dev/null \
+              | tar -C "$RUNNER_TEMP/baseline-report" -xf - --no-same-owner --no-same-permissions 2>/dev/null || true
           done
+          find "$RUNNER_TEMP/baseline-report" -type l -delete
           if [ "$status" -eq 0 ]; then
             echo "result=green" >> "$GITHUB_OUTPUT"
           else
@@ -409,7 +416,11 @@ jobs:
           unskip-run-tests > "$log" 2>&1 || status=$?
           echo "Run on the change exited ${status}; its output is not published."
           mkdir -p "$OUT/after"
-          cp /home/agent/run/json-report/results.json "$OUT/after/results.json" 2>/dev/null || true
+          # Read as the agent user, so a symlink the tests left cannot reach a
+          # runner-only file (see the baseline run).
+          # shellcheck disable=SC2024 # only the read needs the agent user
+          sudo -n -u agent cat /home/agent/run/json-report/results.json > "$OUT/after/results.json" 2>/dev/null \
+            || rm -f "$OUT/after/results.json"
           if [ "$status" -eq 0 ]; then
             echo "result=green" >> "$GITHUB_OUTPUT"
           else
