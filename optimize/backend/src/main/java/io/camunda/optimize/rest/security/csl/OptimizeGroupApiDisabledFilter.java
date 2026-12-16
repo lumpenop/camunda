@@ -10,11 +10,11 @@ package io.camunda.optimize.rest.security.csl;
 import static io.camunda.optimize.rest.security.csl.OptimizeAdminAccessFilter.ADMIN_PATH;
 
 import io.camunda.optimize.service.security.access.CslAccessStoreCondition;
+import io.camunda.optimize.service.security.access.OidcGroupsClaimCondition;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -25,8 +25,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * the plain 404 it would leave behind does not tell an admin why.
  */
 @Component
-@Conditional(CslAccessStoreCondition.class)
-@ConditionalOnExpression("!'${camunda.security.authentication.oidc.groups-claim:}'.isBlank()")
+@Conditional({CslAccessStoreCondition.class, OidcGroupsClaimCondition.class})
 public final class OptimizeGroupApiDisabledFilter extends OncePerRequestFilter {
 
   static final String MESSAGE =

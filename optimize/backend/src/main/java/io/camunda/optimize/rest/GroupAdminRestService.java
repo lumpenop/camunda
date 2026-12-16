@@ -16,9 +16,9 @@ import io.camunda.optimize.dto.optimize.rest.pagination.PaginationRequestDto;
 import io.camunda.optimize.rest.security.csl.OptimizeAdminAccessFilter;
 import io.camunda.optimize.service.security.access.CslAccessStoreCondition;
 import io.camunda.optimize.service.security.access.GroupAdminService;
+import io.camunda.optimize.service.security.access.OidcGroupsClaimCondition;
 import io.camunda.security.api.model.authz.EntityType;
 import jakarta.validation.Valid;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -38,8 +38,7 @@ import org.springframework.web.bind.annotation.RestController;
  * documented until the store becomes the default.
  */
 @RestController
-@Conditional(CslAccessStoreCondition.class)
-@ConditionalOnExpression("'${camunda.security.authentication.oidc.groups-claim:}'.isBlank()")
+@Conditional({CslAccessStoreCondition.class, OidcGroupsClaimCondition.Absent.class})
 @RequestMapping(REST_API_PATH + GroupAdminRestService.GROUP_ADMIN_PATH)
 public class GroupAdminRestService {
 

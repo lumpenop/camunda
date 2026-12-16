@@ -20,7 +20,6 @@ import io.camunda.security.api.model.authz.AuthorizationOwnerType;
 import io.camunda.security.api.model.authz.EntityType;
 import java.util.List;
 import java.util.Set;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 
@@ -29,8 +28,7 @@ import org.springframework.stereotype.Component;
  * its members, the authorizations it owns and its role memberships.
  */
 @Component
-@Conditional(CslAccessStoreCondition.class)
-@ConditionalOnExpression("'${camunda.security.authentication.oidc.groups-claim:}'.isBlank()")
+@Conditional({CslAccessStoreCondition.class, OidcGroupsClaimCondition.Absent.class})
 public class GroupAdminService {
 
   private static final Set<EntityType> MEMBER_TYPES =
@@ -69,6 +67,8 @@ public class GroupAdminService {
     if (groupRepository.get(group.groupId()).isPresent()) {
       throw new OptimizeConflictException("Group '" + group.groupId() + "' already exists");
     }
+    // a grant or role membership racing a delete of this id can outlive it; a new group must not
+    // inherit it
     authorizationAdminService.deleteAllOf(AuthorizationOwnerType.GROUP, group.groupId());
     roleRepository.removeMemberFromAllRoles(EntityType.GROUP, group.groupId());
     if (!groupRepository.insertIfAbsent(group)) {

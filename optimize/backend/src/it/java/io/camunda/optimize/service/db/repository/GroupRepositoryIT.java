@@ -89,6 +89,37 @@ public class GroupRepositoryIT extends AbstractBrokerlessZeebeCCSMIT {
   }
 
   @Test
+  void shouldInsertOnlyWhenNoGroupWithTheIdExists() {
+    // given
+    final GroupDto first = new GroupDto(uniqueId("group"), "Analysts", null);
+
+    // when
+    final boolean firstInserted = groupRepository.insertIfAbsent(first);
+    final boolean secondInserted =
+        groupRepository.insertIfAbsent(new GroupDto(first.groupId(), "Report analysts", null));
+
+    // then the second insert leaves the first untouched
+    assertThat(firstInserted).isTrue();
+    assertThat(secondInserted).isFalse();
+    assertThat(groupRepository.get(first.groupId())).contains(first);
+  }
+
+  @Test
+  void shouldNotLetAnInsertedGroupInheritMembersLeftBehindByADeletedGroup() {
+    // given a member left without its group, as an addMember racing a delete leaves it
+    final String groupId = uniqueId("group");
+    final String user = uniqueId("user");
+    groupRepository.addMember(groupId, new GroupMemberDto(EntityType.USER, user));
+
+    // when the group id is reused
+    groupRepository.insertIfAbsent(new GroupDto(groupId, "Analysts", null));
+
+    // then
+    assertThat(groupRepository.getMembers(groupId)).isEmpty();
+    assertThat(groupRepository.getGroupIdsOfMembers(EntityType.USER, List.of(user))).isEmpty();
+  }
+
+  @Test
   void shouldReturnEmptyForUnknownGroup() {
     // when / then
     assertThat(groupRepository.get(uniqueId("group"))).isEmpty();
