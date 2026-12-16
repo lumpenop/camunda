@@ -1307,7 +1307,7 @@ jobs:
                 jq -r --arg l "$label" '"| \($l) | \(.verdict) | \(.pooled.rate)% (\(.pooled.passed)/\(.pooled.passed + .pooled.failed)) | \([.cells | to_entries[] | "\(.key) \(.value.rate)%"] | join(", ")) |"' "$f"
               done
               echo
-              if [[ -f "$summary_file" ]]; then
+              if [[ -s "$summary_file" ]]; then
                 echo "### Root cause and fix (agent)"
                 echo
                 cat "$summary_file"

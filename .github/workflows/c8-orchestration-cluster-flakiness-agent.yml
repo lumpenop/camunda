@@ -389,6 +389,7 @@ jobs:
         env:
           WS_DIR: ${{ steps.ws.outputs.dir }}
           START_SHA: ${{ steps.ws.outputs.start_sha }}
+          ITERATION: ${{ inputs.iteration }}
         run: |
           set -euo pipefail
           # Git's warnings can quote agent-written text (an invalid name in a
@@ -396,9 +397,14 @@ jobs:
           # credential scan: stderr goes to a private runner file never uploaded.
           (umask 077 && : >> "$RUNNER_TEMP/export-stderr.log")
           exec 2>>"$RUNNER_TEMP/export-stderr.log"
+          # Nothing the sandbox user started may still be changing what is read here.
+          /usr/local/bin/oc-agent-kill || { echo "::error::processes of the sandbox user survived the agent run"; exit 1; }
           git -C "$WS_DIR" add -A
-          git -C "$WS_DIR" diff --cached --no-ext-diff --no-textconv "$START_SHA" > /tmp/flaky-fix.patch
-          if [[ -s /tmp/flaky-fix.patch ]]; then
+          # Written straight to RUNNER_TEMP, which the sandbox user cannot reach.
+          stage="$RUNNER_TEMP/agent-artifact/flaky-agent-iter${ITERATION}"
+          mkdir -p "$stage"
+          git -C "$WS_DIR" diff --cached --no-ext-diff --no-textconv "$START_SHA" > "$stage/flaky-fix.patch"
+          if [[ -s "$stage/flaky-fix.patch" ]]; then
             echo "has_patch=true" >> "$GITHUB_OUTPUT"
             git -C "$WS_DIR" diff --cached --shortstat "$START_SHA"
           else
@@ -406,8 +412,9 @@ jobs:
             echo "has_patch=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Staged under RUNNER_TEMP, which the sandbox user cannot reach, and only
-      # regular files: the upload follows symlinks the scan skips.
+      # Staged under RUNNER_TEMP, which the sandbox user cannot reach. The
+      # upload follows symlinks the scan skips, so the summary is copied only
+      # if it is a regular file, checked on the descriptor that is read.
       - name: Wrap the agent output in its artifact folder
         if: always()
         env:
@@ -416,11 +423,7 @@ jobs:
           set -euo pipefail
           stage="$RUNNER_TEMP/agent-artifact/${ARTIFACT}"
           mkdir -p "$stage"
-          for f in /tmp/flaky-fix-summary.md /tmp/flaky-fix.patch; do
-            if [ -f "$f" ] && [ ! -L "$f" ]; then
-              cp --no-dereference "$f" "$stage/"
-            fi
-          done
+          python3 -I .github/scripts/oc-agent-copy-regular.py /tmp/flaky-fix-summary.md "$stage/flaky-fix-summary.md"
 
       # The artifact is public, so a credential in it must stop the upload here,
       # not only the publish job.
