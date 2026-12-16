@@ -523,7 +523,7 @@ jobs:
               fi
             done
           done
-          if ! reason=$(python3 .agent-tooling/.github/scripts/oc-agent-test-modifier-scan.py "$patch" forbid); then
+          if ! reason=$(python3 .agent-tooling/.github/scripts/oc-agent-test-modifier-scan.py "$patch" forbid "$GITHUB_WORKSPACE"); then
             echo "::error::${reason:-the test modifier scan failed}"
             exit 1
           fi
