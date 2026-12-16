@@ -132,14 +132,18 @@ if report_ok "$after_results"; then
 fi
 
 publish_patch() {
+  # Called in an if, where set -e does not apply: every step checks itself.
   local work msg tip
-  work=$(mktemp -d)
-  git clone --quiet --no-tags --depth 1 --single-branch --branch "$BRANCH" \
-    "https://github.com/${REPO}.git" "$work/repo"
-  cd "$work/repo"
-  git config core.hooksPath /dev/null
-  git config user.name "qa-processes[bot]"
-  git config user.email "qa-processes[bot]@users.noreply.github.com"
+  work=$(mktemp -d) || return 1
+  if ! git clone --quiet --no-tags --depth 1 --single-branch --branch "$BRANCH" \
+      "https://github.com/${REPO}.git" "$work/repo"; then
+    echo "could not clone ${BRANCH}" > "$reason_file"
+    return 1
+  fi
+  cd "$work/repo" || return 1
+  git config core.hooksPath /dev/null \
+    && git config user.name "qa-processes[bot]" \
+    && git config user.email "qa-processes[bot]@users.noreply.github.com" || return 1
 
   msg="$work/message"
   {
@@ -173,7 +177,10 @@ publish_patch() {
     echo "the change does not apply to the tip of ${BRANCH}" > "$reason_file"
     return 1
   fi
-  git commit --quiet -F "$msg"
+  if ! git commit --quiet -F "$msg"; then
+    echo "the change could not be committed on ${BRANCH}" > "$reason_file"
+    return 1
+  fi
   # A plain push: it is rejected if the branch moved after the check above.
   if ! git -c http.extraHeader="$GIT_PUSH_HEADER" push --quiet origin "HEAD:refs/heads/${BRANCH}"; then
     echo "the push to ${BRANCH} was rejected; the branch moved since the run" > "$reason_file"
