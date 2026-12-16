@@ -186,6 +186,7 @@ publish_patch() {
     echo "the push to ${BRANCH} was rejected; the branch moved since the run" > "$reason_file"
     return 1
   fi
+  git rev-parse HEAD > "$sha_file"
 }
 
 # A change is pushed when the workflow's run shows it makes the scoped specs
@@ -210,6 +211,7 @@ if [ "$run" = "true" ] && [ -s "$patch" ]; then
   elif [ "$after" = "green" ] \
        || { [ "$after" = "red" ] && report_ok "$baseline_results" && [ "$after_failed" -lt "$baseline_failed" ]; }; then
     reason_file=$(mktemp)
+    sha_file=$(mktemp)
     if (publish_patch); then
       pushed=true
       reason=""
@@ -226,10 +228,11 @@ fi
 
 # The commit the cell's verdict is about: the pushed commit (the tree the run
 # on the change measured), else the commit the baseline ran on. Finalize
-# trusts a verdict only while this is still the branch tip.
+# trusts a verdict only while this is still the branch tip. publish_patch runs
+# in a subshell in its own clone, so it hands the pushed commit back in a file.
 measured_sha="$start_sha"
 if [ "$pushed" = "true" ]; then
-  measured_sha=$(git rev-parse HEAD)
+  measured_sha=$(cat "$sha_file" 2>/dev/null || echo "")
 fi
 
 not_run=""
