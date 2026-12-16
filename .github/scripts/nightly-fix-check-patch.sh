@@ -53,8 +53,10 @@ if grep -qE 'configure\([^)]*retries' <<< "$added" \
    || { grep -qE 'configure\(' <<< "$added" && grep -qE '^\+\s*retries\s*:' <<< "$added"; }; then
   refuse "the change sets Playwright retries"
 fi
-if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(fixme|only)\b' <<< "$added"; then
-  refuse "the change adds test.fixme or .only"
+# test.fail() turns a still-failing test into an "expected" result, and the
+# testInfo forms skip or invert a test from inside its body.
+if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(fixme|only|fail)\b|\b(testInfo|info\(\))\.(skip|fixme|fail)\b' <<< "$added"; then
+  refuse "the change adds test.fixme, test.fail, .only or a testInfo skip"
 fi
 
 skips=$(grep -cE '\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b' <<< "$added" || true)

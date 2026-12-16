@@ -73,33 +73,58 @@ measure() {
     return
   fi
   jq -c --argjson plan "$plan" '
-    def walk(titles): (.specs[]? | {file, ok, titles: (titles + [.title])}),
+    # spec.ok is also true for a skipped test and for a failure under
+    # test.fail(), so each run is judged on its own status.
+    def walk(titles): (.specs[]? | {file, titles: (titles + [.title]),
+                                    runs: [.tests[]? | select(.status != "skipped")]}),
                       (.suites[]? as $c | $c | walk(titles + [$c.title]));
     [.suites[]? as $s | $s | walk([$s.title])] as $specs
     | [($plan.unskipped_tests // [])[] as $t
        | [$specs[] | select((.file | tostring) as $f
                             | (($t.file | endswith($f)) or ($f | endswith($t.file))))
-                   | select(.titles | index($t.test_name))] as $hits
+                   | select(.titles | index($t.test_name))
+                   | .runs[]] as $runs
        | {file: $t.file, test_name: $t.test_name, bug: $t.bug,
-          state: (if ($hits | length) == 0 then "not-run"
-                  elif all($hits[]; .ok) then "green" else "red" end)}]
+          state: (if ($runs | length) == 0 then "not-run"
+                  elif all($runs[]; (.status == "expected" or .status == "flaky")
+                                    and (.expectedStatus // "passed") == "passed")
+                  then "green" else "red" end)}]
   ' "$1"
+}
+
+# Every test that ran in a report, as file, title path and project.
+inventory() {
+  [ -f "$1" ] || { echo '[]'; return; }
+  jq -c '
+    def walk(titles): (.specs[]? as $sp | $sp.tests[]? | select(.status != "skipped")
+                       | "\($sp.file) › \((titles + [$sp.title]) | join(" › ")) [\(.projectName // "")]"),
+                      (.suites[]? as $c | $c | walk(titles + [$c.title]));
+    [.suites[]? as $s | $s | walk([])] | unique' "$1" 2>/dev/null || echo '[]'
 }
 baseline_results="$in/baseline-results.json"
 after_results="$in/after-results.json"
 baseline_measured=$(measure "$baseline_results")
 after_measured=$(measure "$after_results")
-# The change may not make a test disappear: every test the baseline ran must
-# run again on the change.
-vanished=$(jq -rn --argjson b "$baseline_measured" --argjson a "$after_measured" '
-  [$b[] | select(.state != "not-run") as $t
-   | select(any($a[]; .file == $t.file and .test_name == $t.test_name and .state != "not-run") | not)
-   | "\($t.file) › \($t.test_name)"] | join("; ")')
+# The change may not make a test disappear: every test the baseline ran, in
+# every project, must run again on the change. Comparing whole inventories also
+# catches a deleted child of an un-skipped describe block.
+vanished=$(jq -rn --argjson b "$(inventory "$baseline_results")" --argjson a "$(inventory "$after_results")" '
+  ($b - $a) | .[0:10] | join("; ")')
+# Playwright's exit status says green; the per-test results must agree, since
+# a test under test.fail() or skipped exits 0 without passing.
+red_in() { jq '[.[] | select(.state == "red")] | length' <<< "$1"; }
+if [ "$after" = "green" ] && [ "$(red_in "$after_measured")" -gt 0 ]; then after=red; fi
+if [ "$baseline" = "green" ] && [ "$(red_in "$baseline_measured")" -gt 0 ]; then baseline=red; fi
+# Failed runs, counting a run under test.fail() as failed.
+failed_count() {
+  jq '[.. | objects | select(has("expectedStatus") and has("status")) | select(.status != "skipped")
+       | select(.status == "unexpected" or .expectedStatus != "passed")] | length' "$1"
+}
 if report_ok "$baseline_results"; then
-  baseline_failed=$(jq -r '.stats.unexpected // 0' "$baseline_results")
+  baseline_failed=$(failed_count "$baseline_results")
 fi
 if report_ok "$after_results"; then
-  after_failed=$(jq -r '.stats.unexpected // 0' "$after_results")
+  after_failed=$(failed_count "$after_results")
 fi
 
 publish_patch() {

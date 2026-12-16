@@ -68,19 +68,23 @@ reset_base() {
 }
 
 # Status of each named test in the last report: passed, failed, flaky or missing.
-# Each test may run in several projects; one failure is enough.
+# Each test may run in several projects; one failure is enough. A skipped run
+# is no measurement, and "expected" counts as passed only when the expected
+# status is "passed": under test.fail() a still-failing test is "expected" too.
 statuses() {
   local tests_json="$1"
   jq -c --argjson tests "$tests_json" '
     def specs: (.specs[]?), (.suites[]? | specs);
     [.suites[]? | specs] as $all
     | [$tests[] | . as $t
-       | [$all[] | select(.title == $t.test_name and .file == $t.file) | .tests[]?.status] as $st
+       | [$all[] | select(.title == $t.test_name and .file == $t.file) | .tests[]?
+          | select(.status != "skipped")] as $runs
        | {key: "\($t.file)::\($t.test_name)",
-          value: (if ($st | length) == 0 then "missing"
-                  elif any($st[]; . == "unexpected") then "failed"
-                  elif any($st[]; . == "flaky") then "flaky"
-                  elif all($st[]; . == "expected") then "passed"
+          value: (if ($runs | length) == 0 then "missing"
+                  elif any($runs[]; .status == "unexpected" or (.expectedStatus // "passed") != "passed")
+                    then "failed"
+                  elif any($runs[]; .status == "flaky") then "flaky"
+                  elif all($runs[]; .status == "expected") then "passed"
                   else "missing" end)}]
     | from_entries' "${suite}/json-report/results.json" 2>/dev/null \
     || jq -cn --argjson tests "$tests_json" '[$tests[] | {key: "\(.file)::\(.test_name)", value: "missing"}] | from_entries'
@@ -175,7 +179,8 @@ for id in "${!checked[@]}"; do
     record "$id" skipped "${failed_after[$id]}"
   elif [ -n "${failed_after[$id]:-}" ]; then
     record "$id" unverified "still red with the change: ${failed_after[$id]}"
-  elif [ -z "${reproduced_any[$id]:-}" ] && [ -n "${missing_base[$id]:-}" ]; then
+  elif [ -n "${missing_base[$id]:-}" ]; then
+    # One environment reproducing does not cover a test another one never ran.
     record "$id" skipped "did not run on the unmodified base: ${missing_base[$id]}"
   elif [ -n "${reproduced_any[$id]:-}" ]; then
     record "$id" verified "red on the base, green with the change: $(printf '%s' "${reproduced_set[$id]}" | paste -sd ';' -)"
