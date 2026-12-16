@@ -1,0 +1,613 @@
+# description: Reusable workflow -- one environment cell of the OC unskip verify agent
+#              (c8-orchestration-cluster-unskip-verify.yml). The agent job stands up the
+#              cell's environment, runs the un-skipped specs and, when they are red or a
+#              manual marker is open, lets Claude Code repair the tests. The agent job holds
+#              only the model key, handed over through vault-wrapped-secrets after every
+#              step that runs branch code; Claude runs with a fixed tool allowlist, and the
+#              tests and read-only commands run as a separate user without network or
+#              write access (oc-agent-sandbox-setup.sh). The publish job, which has no
+#              agent, checks the patch and pushes it onto the PR branch when the workflow's
+#              own run shows it helps, and reopens the closed bugs of tests that still fail.
+# test location: /qa/c8-orchestration-cluster-e2e-test-suite
+# type: CI
+# owner: @camunda/test-automation-team
+---
+name: C8 Orchestration Cluster - Unskip Verify Agent (cell)
+
+on:
+  workflow_call:
+    inputs:
+      cell:
+        required: true
+        type: string
+      category:
+        required: true
+        type: string
+      database:
+        required: true
+        type: string
+      tasklist_mode:
+        required: true
+        type: string
+      branch:
+        description: "The unskip PR's branch"
+        required: true
+        type: string
+      pr_number:
+        required: true
+        type: string
+      base_ref:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+    secrets:
+      VAULT_ADDR:
+        required: true
+      VAULT_JWT_ROLE:
+        required: true
+      VAULT_JWT_PATH:
+        required: true
+      VAULT_JWT_AUDIENCE:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TEST_OWNER: '@camunda/test-automation-team'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  agent-secrets:
+    name: Agent secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write # Vault JWT login
+    outputs:
+      wrap-token: ${{ steps.wrap.outputs.wrap-token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            .ci/scripts/ci/observe-build-status
+
+      # The agent job unwraps the key only after its setup, environment start and
+      # baseline run, which can take most of an hour on the H2 cell (a full build).
+      # The wrap token is single-use and no step before the unwrap can read it.
+      - name: Wrap the agent's secrets
+        id: wrap
+        uses: camunda/infra-global-github-actions/vault-wrapped-secrets/wrap@9547751e1748d096c559639f012fd6c20315e8ab # vault-wrapped-secrets-1.0.3
+        with:
+          vault-url: ${{ secrets.VAULT_ADDR }}
+          vault-auth-jwt-path: ${{ secrets.VAULT_JWT_PATH }}
+          vault-auth-jwt-role: ${{ secrets.VAULT_JWT_ROLE }}
+          vault-auth-jwt-audience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          secrets: |
+            secret/data/products/qa/ci/common CLAUDE_API_KEY | ANTHROPIC_API_KEY;
+          wrap-ttl: 90m
+
+      - name: Observe build status
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/observe-build-status
+        with:
+          job_name: "c8-orchestration-cluster-unskip-verify/agent-secrets/${{ inputs.cell }}"
+          build_status: ${{ job.status }}
+          secret_vault_address: ${{ secrets.VAULT_ADDR }}
+          secret_vault_jwtRole: ${{ secrets.VAULT_JWT_ROLE }}
+          secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
+          secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+
+  agent:
+    name: Verify and repair (${{ inputs.cell }})
+    needs: [agent-secrets]
+    # Not ubuntu-latest: it is rolling to 26.04, which the suite's pinned
+    # Playwright cannot install chromium on ("Playwright does not support
+    # chromium on ubuntu26.04-x64"). Revisit when the suite bumps Playwright.
+    runs-on: ubuntu-26.04
+    # 120 (not 90): the api-h2 cell builds a full Camunda distribution from
+    # source, exactly as c8-orchestration-cluster-e2e-tests-on-demand.yml's own
+    # H2/RDBMS job does, before a single test can run.
+    timeout-minutes: 120
+    # Never id-token here: the agent runs in this job.
+    permissions:
+      contents: read
+    env:
+      SUITE_PATH: qa/c8-orchestration-cluster-e2e-test-suite
+      WS_DIR: /srv/oc-agent/camunda
+      SUITE_DIR: /srv/oc-agent/camunda/qa/c8-orchestration-cluster-e2e-test-suite
+      OUT: /tmp/unskip
+    steps:
+      # The manual, the planner and the verify-environment scripts come from the
+      # workflow's commit (main): stable/8.7…8.9 carry neither the manual's
+      # section nor the scripts.
+      - name: Checkout the workflow's commit for tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            qa/c8-orchestration-cluster-e2e-test-suite/scripts
+
+      - name: Download scope
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unskip-scope
+          path: /tmp/scope
+
+      # camunda/camunda is public, so the clone needs no token. It sits outside
+      # the runner's home, which the sandbox user cannot read. 30 days of history
+      # let Gate B of the product-bug escalation work offline.
+      - name: Clone the unskip PR branch
+        id: ws
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/oc-agent
+          git clone --quiet --no-tags --single-branch --branch "$BRANCH" --filter=blob:none \
+            --shallow-since="$(date -u -d '30 days ago' +%Y-%m-%d)" \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$WS_DIR"
+          git -C "$WS_DIR" config core.hooksPath /dev/null
+          git -C "$WS_DIR" log --oneline -1
+          echo "start_sha=$(git -C "$WS_DIR" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+          mkdir -p "$OUT"
+          cp "$SUITE_PATH/AGENTS.md" "$OUT/agent-manual.md"
+          git -C "$WS_DIR" log --since='30 days ago' --date=short --format='%h %ad %an %s' > "$OUT/history.txt"
+
+      # main's verify-environment scripts are staged into the branch checkout and
+      # excluded from git, so they never land in the change. start-verify-env.sh
+      # still reads the branch's own docker-compose.yml.
+      - name: Stage the verify-env scripts from main
+        run: |
+          set -euo pipefail
+          mkdir -p "$SUITE_DIR/scripts"
+          cp "$SUITE_PATH/scripts/start-verify-env.sh" "$SUITE_PATH/scripts/stop-verify-env.sh" "$SUITE_DIR/scripts/"
+          chmod +x "$SUITE_DIR/scripts/start-verify-env.sh" "$SUITE_DIR/scripts/stop-verify-env.sh"
+          {
+            echo "${SUITE_PATH}/scripts/start-verify-env.sh"
+            echo "${SUITE_PATH}/scripts/stop-verify-env.sh"
+            echo "${SUITE_PATH}/.env"
+          } >> "$WS_DIR/.git/info/exclude"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: /srv/oc-agent/camunda/qa/c8-orchestration-cluster-e2e-test-suite/.nvmrc
+
+      - name: Install suite dependencies
+        working-directory: ${{ env.SUITE_DIR }}
+        run: npm ci
+
+      # Ask Playwright which of the scope's specs actually run in this
+      # dimension: `playwright.config.ts` selects tests/tasklist/v1/** in v1
+      # mode and everything else in v2 mode, and routes task-panel.spec.ts to
+      # its own teardown project. Listing needs no server, so a cell with
+      # nothing to run exits before paying for an environment.
+      - name: Plan cell
+        id: plan
+        working-directory: ${{ env.SUITE_DIR }}
+        env:
+          CATEGORY: ${{ inputs.category }}
+          CELL: ${{ inputs.cell }}
+          DATABASE: ${{ inputs.database }}
+          TASKLIST_MODE: ${{ inputs.tasklist_mode }}
+          CAMUNDA_TASKLIST_V2_MODE_ENABLED: ${{ inputs.tasklist_mode == 'v1' && 'false' || 'true' }}
+        run: |
+          set -euo pipefail
+          scripts="$GITHUB_WORKSPACE/.github/scripts"
+          candidates=$(python3 "$scripts/unskip-plan-cell.py" candidates \
+            --scope /tmp/scope/unskip-scope.json --category "$CATEGORY")
+          echo "Candidate specs: ${candidates:-<none>}"
+
+          if [ -n "$candidates" ]; then
+            read -ra paths <<< "$candidates"
+            # `--list` exits 1 when the filters match nothing, but still writes a
+            # valid report with empty suites: that is the prune signal, not an
+            # error. Only an UNPARSEABLE report means "cannot prune", and the
+            # planner then falls back to running every candidate.
+            npx playwright test --list --reporter=json "${paths[@]}" \
+              > /tmp/pw-list.json 2>/tmp/pw-list.err || true
+            if ! python3 -c "import sys,json; json.load(open('/tmp/pw-list.json'))" 2>/dev/null \
+               && ! grep -q '^{' /tmp/pw-list.json 2>/dev/null; then
+              echo "::warning::playwright --list produced no usable report; skipping the prune step"
+              tail -20 /tmp/pw-list.err || true
+              rm -f /tmp/pw-list.json
+            fi
+          fi
+
+          python3 "$scripts/unskip-plan-cell.py" plan \
+            --scope /tmp/scope/unskip-scope.json \
+            --list /tmp/pw-list.json \
+            --category "$CATEGORY" --cell "$CELL" \
+            --database "$DATABASE" --tasklist-mode "$TASKLIST_MODE" \
+            --out "$OUT/cell-plan.json"
+
+      - name: Set up the agent sandbox
+        if: ${{ steps.plan.outputs.run == 'true' }}
+        env:
+          PROJECT_ARGS: ${{ steps.plan.outputs.project_args }}
+          SPEC_PATHS: ${{ steps.plan.outputs.spec_paths }}
+          TASKLIST_V2: ${{ inputs.tasklist_mode == 'v1' && 'false' || 'true' }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/oc-agent-sandbox-setup.sh "$SUITE_DIR"
+          sudo install -d -m 755 /etc/unskip-run
+          printf '%s\n' "$PROJECT_ARGS $SPEC_PATHS" | sudo tee /etc/unskip-run/args >/dev/null
+          printf '%s\n' "$TASKLIST_V2" | sudo tee /etc/unskip-run/tasklist_v2 >/dev/null
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /opt/ms-playwright
+
+      - name: Install Playwright browsers
+        if: ${{ steps.plan.outputs.run == 'true' }}
+        working-directory: ${{ env.SUITE_DIR }}
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /opt/ms-playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Start verify environment
+        if: ${{ steps.plan.outputs.run == 'true' }}
+        working-directory: ${{ env.SUITE_DIR }}
+        env:
+          DATABASE: ${{ inputs.database }}
+          TASKLIST_MODE: ${{ inputs.tasklist_mode }}
+        run: ./scripts/start-verify-env.sh "$DATABASE" "$TASKLIST_MODE"
+
+      # Reproduce gate: run the un-skipped specs untouched. Green here means the
+      # closed bug really is fixed and the PR needs no code change at all.
+      - name: Baseline run
+        id: baseline
+        if: ${{ steps.plan.outputs.run == 'true' }}
+        run: |
+          set -uo pipefail
+          status=0
+          unskip-run-tests || status=$?
+          mkdir -p "$OUT/baseline"
+          cp /home/agent/run/json-report/results.json "$OUT/baseline/results.json" 2>/dev/null || true
+          if [ "$status" -eq 0 ]; then
+            echo "result=green" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=red" >> "$GITHUB_OUTPUT"
+          fi
+          echo "failed=$(jq -r '.stats.unexpected // 0' "$OUT/baseline/results.json" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
+          echo "Baseline exit status: ${status}"
+
+      - name: Decide whether the agent runs
+        id: need
+        env:
+          RUN: ${{ steps.plan.outputs.run }}
+          BASELINE: ${{ steps.baseline.outputs.result }}
+          MARKERS: ${{ steps.plan.outputs.marker_count }}
+        run: |
+          if [ "$RUN" = "true" ] && { [ "$BASELINE" = "red" ] || [ "${MARKERS:-0}" != "0" ]; }; then
+            echo "agent=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "agent=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Claude Code CLI
+        if: ${{ steps.need.outputs.agent == 'true' }}
+        run: |
+          npm install -g @anthropic-ai/claude-code@2.1.156
+          claude --version
+
+      # From here on the job holds the model key, so nothing below runs code
+      # from the branch or the agent as the runner user.
+      - name: Unwrap the agent's secrets
+        id: unwrap
+        if: ${{ steps.need.outputs.agent == 'true' }}
+        uses: camunda/infra-global-github-actions/vault-wrapped-secrets/unwrap@9547751e1748d096c559639f012fd6c20315e8ab # vault-wrapped-secrets-1.0.3
+        with:
+          vault-url: ${{ secrets.VAULT_ADDR }}
+          wrap-token: ${{ needs.agent-secrets.outputs.wrap-token }}
+
+      - name: Seed the result manifest
+        if: ${{ steps.need.outputs.agent == 'true' }}
+        run: echo '{}' > "$OUT/unskip-meta.json"
+
+      - name: Run Claude Code unskip-verify agent
+        id: agent
+        if: ${{ steps.need.outputs.agent == 'true' }}
+        # The deadline in the prompt binds a cooperating agent; this binds a stuck
+        # one, and leaves the always() steps below to stop the environment.
+        timeout-minutes: 55
+        env:
+          ANTHROPIC_API_KEY: ${{ fromJSON(steps.unwrap.outputs.secrets).ANTHROPIC_API_KEY }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          BRANCH: ${{ inputs.branch }}
+          BASE_REF: ${{ inputs.base_ref }}
+          VERSION: ${{ inputs.version }}
+          CELL: ${{ inputs.cell }}
+          CATEGORY: ${{ inputs.category }}
+          DATABASE: ${{ inputs.database }}
+          TASKLIST_MODE: ${{ inputs.tasklist_mode }}
+          SPEC_PATHS: ${{ steps.plan.outputs.spec_paths }}
+          PROJECT_ARGS: ${{ steps.plan.outputs.project_args }}
+          BASELINE: ${{ steps.baseline.outputs.result }}
+          MARKER_COUNT: ${{ steps.plan.outputs.marker_count }}
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + 50 * 60 ))
+
+          # The prompt stays terse on purpose: the loop, the constraints and the
+          # result-manifest schema live in the manual, so the team can change agent
+          # behaviour without editing CI.
+          prompt=$(cat <<EOF
+          You are the Camunda orchestration-cluster unskip-verify agent.
+          Workspace: ${SUITE_DIR}, on the unskip PR branch ${BRANCH} of ${GITHUB_REPOSITORY}
+          (PR #${PR_NUMBER}, base ${BASE_REF}, version ${VERSION}).
+
+          Read ${OUT}/agent-manual.md first: the "## Unskip Verify Agent" section, then
+          "## Product-Bug Escalation" and "## Code Comments". It is main's copy of the suite
+          AGENTS.md and your operating manual, including the ${OUT}/unskip-meta.json schema.
+
+          ${OUT}/cell-plan.json describes this environment cell (${CELL}: category ${CATEGORY},
+          database ${DATABASE}, tasklist ${TASKLIST_MODE}): the spec files that run here, the
+          un-skipped tests with the closed bug each one references, and ${MARKER_COUNT}
+          manual-review marker(s) for the second pass.
+
+          The environment is already running. Run the scoped specs with exactly:
+            unskip-run-tests
+          It runs "npx playwright test ${PROJECT_ARGS} ${SPEC_PATHS}" on a copy of the suite;
+          the reports land in /home/agent/run/ (json-report/results.json, test-results/).
+          The baseline run was ${BASELINE}; its report is ${OUT}/baseline/results.json.
+          The last 30 days of the branch's history are in ${OUT}/history.txt.
+
+          You work without credentials and without network. You edit the files in the
+          workspace and do not commit, push, comment or open issues: the workflow re-runs the
+          specs on your change, pushes it onto ${BRANCH} when the run is better, and reopens
+          the bug of a test you record as a product bug when the run confirms it still fails.
+          Read files with the Read tool, run read-only commands through agent-ro (agent-ro jq
+          ..., agent-ro git log ...) and type-check and lint with agent-lint. A denied tool
+          call is final, not something to work around.
+
+          Stop by $(date -u -d "@${deadline}" +%H:%M) UTC. When done, write ${OUT}/unskip-meta.json
+          and stop.
+          EOF
+          )
+
+          # dontAsk denies every call the list does not name. Reads stay in the
+          # workspace, the inputs and the reports, so the agent cannot read its own
+          # environment; the tests and every read-only command run as the sandbox user.
+          allowed=(
+            "Read(/${WS_DIR}/**)" "Read(/${OUT}/**)" "Read(//home/agent/run/**)"
+            "Write(/${OUT}/unskip-meta.json)" "Edit(/${OUT}/unskip-meta.json)"
+            "Bash(unskip-run-tests)" "Bash(agent-ro:*)" "Bash(agent-lint:*)"
+            "Bash(date:*)" "Bash(cd:*)"
+          )
+          # json-body-assertions/ is generated and its generator fetches the API
+          # spec, so the agent neither edits nor regenerates it.
+          for dir in tests pages utils resources v2-stateless-tests; do
+            allowed+=("Edit(/${SUITE_DIR}/${dir}/**)" "Write(/${SUITE_DIR}/${dir}/**)")
+          done
+          allowed+=("Edit(/${SUITE_DIR}/fixtures.ts)" "Edit(/${SUITE_DIR}/test-setup.ts)")
+
+          cd "$SUITE_DIR"
+          # The transcript stays on this runner: job logs and artifacts are public.
+          umask 077
+          timeout $(( deadline + 5 * 60 - $(date +%s) )) \
+            claude -p "$prompt" \
+              --tools Read,Edit,Write,Bash \
+              --permission-mode dontAsk \
+              --strict-mcp-config \
+              --allowedTools "${allowed[@]}" \
+              > /tmp/unskip-agent-output.md 2>&1 \
+            || echo "::warning::the agent exited non-zero or hit its deadline"
+
+      # Every file the agent changed, against the commit it started from. The
+      # staged verify-env scripts are excluded from git, so they stay out.
+      - name: Export the change
+        id: export
+        if: ${{ always() && steps.agent.outcome != 'skipped' }}
+        env:
+          START_SHA: ${{ steps.ws.outputs.start_sha }}
+        run: |
+          set -euo pipefail
+          git -C "$WS_DIR" add -A
+          git -C "$WS_DIR" diff --cached --binary "$START_SHA" > "$OUT/change.patch"
+          git -C "$WS_DIR" diff --cached --stat "$START_SHA"
+          if [ -s "$OUT/change.patch" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The workflow's own run of the changed specs: the publish job decides on
+      # this, never on what the agent reports.
+      - name: Run the specs on the change
+        id: after
+        if: ${{ always() && steps.export.outputs.changed == 'true' }}
+        run: |
+          set -uo pipefail
+          status=0
+          unskip-run-tests || status=$?
+          mkdir -p "$OUT/after"
+          cp /home/agent/run/json-report/results.json "$OUT/after/results.json" 2>/dev/null || true
+          if [ "$status" -eq 0 ]; then
+            echo "result=green" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=red" >> "$GITHUB_OUTPUT"
+          fi
+          echo "failed=$(jq -r '.stats.unexpected // 0' "$OUT/after/results.json" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
+
+      - name: Stop verify environment
+        if: ${{ always() && steps.plan.outputs.run == 'true' }}
+        working-directory: ${{ env.SUITE_DIR }}
+        run: ./scripts/stop-verify-env.sh || true
+
+      - name: Collect the agent output
+        if: always()
+        env:
+          RUN: ${{ steps.plan.outputs.run }}
+          BASELINE: ${{ steps.baseline.outputs.result }}
+          BASELINE_FAILED: ${{ steps.baseline.outputs.failed }}
+          AFTER: ${{ steps.after.outputs.result }}
+          AFTER_FAILED: ${{ steps.after.outputs.failed }}
+          AGENT_STEP: ${{ steps.agent.outcome }}
+          START_SHA: ${{ steps.ws.outputs.start_sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/agent-output"
+          mkdir -p "$out"
+          jq -n --arg run "${RUN:-false}" --arg baseline "${BASELINE:-}" \
+            --arg baseline_failed "${BASELINE_FAILED:-0}" --arg after "${AFTER:-}" \
+            --arg after_failed "${AFTER_FAILED:-0}" --arg agent_step "${AGENT_STEP:-skipped}" \
+            --arg start_sha "${START_SHA:-}" \
+            '{run: ($run == "true"), baseline: $baseline, after: $after,
+              baseline_failed: ($baseline_failed | tonumber), after_failed: ($after_failed | tonumber),
+              agent_step: $agent_step, start_sha: $start_sha}' > "$out/status.json"
+          cat "$out/status.json"
+          for f in cell-plan.json unskip-meta.json change.patch; do
+            if [ -f "$OUT/$f" ]; then
+              cp "$OUT/$f" "$out/$f"
+            fi
+          done
+          if [ -f "$OUT/baseline/results.json" ]; then
+            cp "$OUT/baseline/results.json" "$out/baseline-results.json"
+          fi
+          if [ -f "$OUT/after/results.json" ]; then
+            cp "$OUT/after/results.json" "$out/after-results.json"
+          fi
+
+      # The artifacts are public, so a credential in the agent's output must stop
+      # the upload here, not only the publish job.
+      - name: Scan the agent output for credentials
+        id: scan
+        if: always()
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find "$RUNNER_TEMP/agent-output" -type f)
+          if [ "${#files[@]}" -gt 0 ]; then
+            bash .github/scripts/agent-output-secret-scan.sh "${files[@]}"
+          fi
+
+      - name: Upload the agent output
+        if: ${{ always() && steps.scan.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unskip-agent-output-${{ inputs.cell }}
+          path: ${{ runner.temp }}/agent-output
+          retention-days: 14
+
+      # Test output of the last run, written by the sandbox user, which holds no
+      # credential.
+      - name: Upload Playwright report
+        if: ${{ always() && steps.plan.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unskip-report-${{ inputs.cell }}
+          path: |
+            /home/agent/run/html-report/
+            /home/agent/run/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish (${{ inputs.cell }})
+    needs: [agent]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # Vault JWT login
+    steps:
+      - name: Checkout the workflow's commit for tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            .github/actions
+            .ci/scripts/ci/observe-build-status
+
+      - name: Download the agent output
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unskip-agent-output-${{ inputs.cell }}
+          path: ${{ runner.temp }}/agent-output
+
+      - name: Scan the agent output for credentials
+        if: steps.download.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find "$RUNNER_TEMP/agent-output" -type f)
+          if [ "${#files[@]}" -gt 0 ]; then
+            bash .github/scripts/agent-output-secret-scan.sh "${files[@]}"
+          fi
+
+      - name: Generate GitHub App token
+        id: github-token
+        if: steps.download.outcome == 'success'
+        uses: camunda/infra-global-github-actions/generate-github-app-token-from-vault-secrets@21e0a6167d8da9a1da3d5e186e345c89b638ea3d # generate-github-app-token-from-vault-secrets-2.0.0
+        with:
+          github-app-id-vault-key: GITHUB_APP_ID
+          github-app-id-vault-path: secret/data/products/qa/ci/github.com/apps/camunda/qa-processes
+          github-app-private-key-vault-key: GITHUB_APP_SECRET
+          github-app-private-key-vault-path: secret/data/products/qa/ci/github.com/apps/camunda/qa-processes
+          vault-auth-method: jwt
+          vault-auth-jwt-role: ${{ secrets.VAULT_JWT_ROLE }}
+          vault-auth-jwt-path: ${{ secrets.VAULT_JWT_PATH }}
+          vault-auth-jwt-audience: ${{ secrets.VAULT_JWT_AUDIENCE }}
+          vault-url: ${{ secrets.VAULT_ADDR }}
+          owner: camunda
+          repositories: camunda
+
+      - name: Publish the cell
+        env:
+          GH_TOKEN: ${{ steps.github-token.outputs.token }}
+          TOKEN: ${{ steps.github-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          VERSION: ${{ inputs.version }}
+          CELL: ${{ inputs.cell }}
+          CATEGORY: ${{ inputs.category }}
+          DATABASE: ${{ inputs.database }}
+          TASKLIST_MODE: ${{ inputs.tasklist_mode }}
+          AGENT_RESULT: ${{ needs.agent.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TOKEN" ]; then
+            header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+            echo "::add-mask::${header#AUTHORIZATION: basic }"
+            export GIT_PUSH_HEADER="$header"
+          fi
+          bash .github/scripts/unskip-publish.sh "$RUNNER_TEMP/agent-output" "/tmp/cell/cell-result-${CELL}.json"
+
+      - name: Upload the cell result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unskip-cell-${{ inputs.cell }}
+          path: /tmp/cell/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Observe build status
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/observe-build-status
+        with:
+          job_name: "c8-orchestration-cluster-unskip-verify/publish/${{ inputs.cell }}"
+          build_status: ${{ job.status }}
+          secret_vault_address: ${{ secrets.VAULT_ADDR }}
+          secret_vault_jwtRole: ${{ secrets.VAULT_JWT_ROLE }}
+          secret_vault_jwtPath: ${{ secrets.VAULT_JWT_PATH }}
+          secret_vault_jwtAudience: ${{ secrets.VAULT_JWT_AUDIENCE }}

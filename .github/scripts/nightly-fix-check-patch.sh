@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks one change the OC nightly fix agent wrote (as a patch) before any job
-# with a token or a live environment applies it.
+# Checks one change the OC nightly fix agent or the unskip verify agent wrote
+# (as a patch) before any job with a token or a live environment applies it.
 #
 # Usage: nightly-fix-check-patch.sh <patch> <kind>
 #   kind: fix  -- may not add test.skip/fixme/only or Playwright retries

@@ -6,8 +6,10 @@
 #              vault-wrapped-secrets: no Vault login, and the short-lived read
 #              tokens it receives are revoked before the agent starts. Claude runs
 #              with a fixed tool allowlist: no network tool, no GitHub CLI, no
-#              execution of code it wrote. The caller verifies the patches against
-#              a live environment and publishes them in jobs without an agent.
+#              execution of code it wrote. Read-only commands run as a separate
+#              user without network or write access (oc-agent-sandbox-setup.sh).
+#              The caller verifies the patches against a live environment and
+#              publishes them in jobs without an agent.
 # test location: /qa/c8-orchestration-cluster-e2e-test-suite
 # type: CI
 # owner: @camunda/test-automation-team
@@ -111,6 +113,7 @@ jobs:
             qa/c8-orchestration-cluster-e2e-test-suite/AGENTS.md
             qa/c8-orchestration-cluster-e2e-test-suite/workspace-templates
             .codeowners
+            .github/scripts
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -194,7 +197,8 @@ jobs:
           cp .codeowners /tmp/nightly-fix-agent-codeowners
 
       # History reaches back 30 days so Gate B of the product-bug escalation
-      # can pin the product change with git log, which needs no network.
+      # can pin the product change with git log, which needs no network. The
+      # workspace moves out of the runner's home, which the agent user cannot read.
       - name: Create the workspace on the starting commit
         id: ws
         env:
@@ -205,7 +209,9 @@ jobs:
           set -euo pipefail
           name="fix-oc-${VERSION}-$(date -u +%Y%m%d-%H%M)-${GITHUB_RUN_ID}"
           workspace create "$name" --manifest camunda-orchestration-cluster-nightly
-          ws_dir="$HOME/workspaces/${name}/camunda"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/oc-agent
+          mv "$HOME/workspaces/${name}" "/srv/oc-agent/${name}"
+          ws_dir="/srv/oc-agent/${name}/camunda"
           git -C "$ws_dir" fetch --shallow-since="$(date -u -d '30 days ago' +%Y-%m-%d)" origin "$TARGET_REF"
           git -C "$ws_dir" checkout --detach "$BASE_SHA"
           echo "dir=${ws_dir}" >> "$GITHUB_OUTPUT"
@@ -261,6 +267,11 @@ jobs:
             echo "::error::a credential is still configured"
             exit 1
           fi
+
+      - name: Set up the agent sandbox
+        env:
+          WS_DIR: ${{ steps.ws.outputs.dir }}
+        run: bash .github/scripts/oc-agent-sandbox-setup.sh "${WS_DIR}/${SUITE_PATH}"
 
       - name: Seed the result manifest
         run: |
@@ -326,24 +337,31 @@ jobs:
           or run Playwright, Docker or Maven, and you must not try. You write each change as a local
           git branch named change/<slug>, created from the starting commit, and describe it in
           /tmp/fix-meta.json; the workflow then verifies every fix change against a live environment
-          and publishes the changes, files the product-bug issues and opens the PRs. A denied tool call
-          is final, not something to work around.
+          and publishes the changes, files the product-bug issues and opens the PRs. Read files with the
+          Read tool; run any read-only command through agent-ro (agent-ro jq ..., agent-ro git log ...,
+          agent-ro unzip -p ...) and type-check and lint with agent-lint, as the manual describes. A
+          denied tool call is final, not something to work around.
 
           Your deadline is unix epoch ${deadline_epoch}. Checkpoint /tmp/fix-meta.json as you go.
           When done, or if no fix is possible, write /tmp/fix-meta.json and stop.
           EOF
           )
 
-          # dontAsk denies every call the list does not name. No allowed tool reaches the
-          # network or runs code the agent wrote, so the model API is the only egress.
+          # dontAsk denies every call the list does not name. Reads are limited to the
+          # workspace and the inputs, so the agent cannot read its own environment; a
+          # command that could run or write something it chose goes through agent-ro,
+          # which runs it as the sandbox user.
           allowed=(
-            Read Glob Grep
+            "Read(/${WS_DIR}/**)" "Read(/${GITHUB_WORKSPACE}/eng-kit-memory/**)"
+            "Read(//tmp/nightly-artifacts/**)" "Read(//tmp/nightly-logs/**)"
+            "Read(//tmp/nightly-history/**)" "Read(//tmp/test_specs.json)"
+            "Read(//tmp/open-bugs.json)" "Read(//tmp/existing-pr.diff)"
+            "Read(//tmp/fix-meta.json)" "Read(//tmp/nightly-fix-agent-manual.md)"
+            "Read(//tmp/nightly-fix-agent-codeowners)"
             "Write(//tmp/fix-meta.json)" "Edit(//tmp/fix-meta.json)"
-            "Bash(unzip -l:*)" "Bash(unzip -p:*)" "Bash(jq:*)"
-            "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" "Bash(git status:*)"
-            "Bash(git blame:*)" "Bash(git grep:*)" "Bash(git rev-parse:*)" "Bash(git branch:*)"
-            "Bash(git switch:*)" "Bash(git add:*)" "Bash(git commit:*)" "Bash(git restore:*)"
-            "Bash(ls:*)" "Bash(head:*)" "Bash(tail:*)" "Bash(wc:*)" "Bash(date:*)" "Bash(cd:*)"
+            "Bash(agent-ro:*)"
+            "Bash(git branch:*)" "Bash(git switch:*)" "Bash(git add:*)" "Bash(git commit:*)"
+            "Bash(git restore:*)" "Bash(date:*)" "Bash(cd:*)"
           )
           if [ "$MODE" = "tests" ]; then
             # json-body-assertions/ is generated and its generator fetches the API spec,
@@ -353,9 +371,7 @@ jobs:
             done
             allowed+=(
               "Edit(/${suite_dir}/fixtures.ts)" "Edit(/${suite_dir}/test-setup.ts)"
-              "Bash(npx --no-install tsc --noEmit:*)"
-              "Bash(npx --no-install prettier --config .prettierrc --no-editorconfig --write:*)"
-              "Bash(npx --no-install eslint --config eslint.config.js:*)"
+              "Bash(agent-lint:*)"
             )
           else
             # The patch of a workflow-level fix is only ever published as issue
@@ -365,9 +381,10 @@ jobs:
 
           cd "$WS_DIR"
           # The transcript stays on this runner: job logs and artifacts are public.
+          umask 077
           timeout $(( deadline_epoch + 5 * 60 - $(date -u +%s) )) \
             claude -p "$prompt" \
-              --tools Read,Glob,Grep,Edit,Write,Bash \
+              --tools Read,Edit,Write,Bash \
               --permission-mode dontAsk \
               --strict-mcp-config \
               --allowedTools "${allowed[@]}" \
@@ -401,8 +418,20 @@ jobs:
                 echo "${id}: $(git -C "$WS_DIR" diff --shortstat "$BASE_SHA" "refs/heads/${branch}")"
               done
 
-      - name: Upload the agent output
+      # The artifact is public, so a credential in it must stop the upload here,
+      # not only the publish job.
+      - name: Scan the agent output for credentials
+        id: scan
         if: always()
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find "$RUNNER_TEMP/agent-output" -type f)
+          if [ "${#files[@]}" -gt 0 ]; then
+            bash .github/scripts/agent-output-secret-scan.sh "${files[@]}"
+          fi
+
+      - name: Upload the agent output
+        if: always() && steps.scan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nightly-fix-agent-output

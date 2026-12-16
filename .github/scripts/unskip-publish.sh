@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# Publishes what the unskip-verify agent produced for one environment cell, in
+# the job without an agent (c8-orchestration-cluster-unskip-verify-cell.yml):
+# checks its patch, commits it onto the unskip PR branch when the workflow's own
+# test run shows it helps, reopens the closed bugs of tests that still fail,
+# and writes the cell result the caller's finalize job reports.
+#
+# Usage: unskip-publish.sh <agent-output dir> <cell-result.json>
+#   The agent-output dir holds what the agent job wrote: status.json,
+#   cell-plan.json, baseline-results.json, after-results.json (when the agent
+#   changed something), change.patch and unskip-meta.json. It may be missing
+#   when the agent job failed.
+# Env: GH_TOKEN, GIT_PUSH_HEADER (an http.extraHeader authorizing the push),
+#      REPO, BRANCH, PR_NUMBER, VERSION, CELL, CATEGORY, DATABASE, TASKLIST_MODE,
+#      RUN_URL, AGENT_RESULT (the agent job's result).
+#
+# Only the workflow's own measurements decide: whether the tests ran, how many
+# failed before and after the change, and which still fail. The agent's
+# manifest supplies notes, shown defanged and shortened, and which red tests it
+# judged to be product bugs.
+set -euo pipefail
+
+in="$1"
+result="$2"
+scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+mkdir -p "$(dirname "$result")"
+
+read_json() {
+  if [ -f "$1" ] && jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
+    cat "$1"
+  else
+    echo '{}'
+  fi
+}
+status=$(read_json "$in/status.json")
+plan=$(read_json "$in/cell-plan.json")
+meta=$(read_json "$in/unskip-meta.json")
+patch="$in/change.patch"
+
+run=$(jq -r '.run // false' <<< "$status")
+baseline=$(jq -r '.baseline // ""' <<< "$status")
+after=$(jq -r '.after // ""' <<< "$status")
+baseline_failed=$(jq -r '.baseline_failed // 0' <<< "$status")
+after_failed=$(jq -r '.after_failed // 0' <<< "$status")
+agent_step=$(jq -r '.agent_step // "skipped"' <<< "$status")
+start_sha=$(jq -r '.start_sha // ""' <<< "$status")
+# No status means the agent job died before it could say whether the cell
+# applies: report the cell as blocked rather than as not applicable.
+unknown=false
+if [ "$(jq -r 'has("run")' <<< "$status")" != "true" ]; then
+  unknown=true
+  agent_step="${AGENT_RESULT:-failure}"
+fi
+
+pushed=false
+push_blocked=false
+reason=""
+
+# Outcome of each test the PR un-skipped, from the final run: after the change
+# when there is one, else the baseline. A scope test name can be a describe
+# title, so it matches a spec's own title or any of its suites'.
+final_results="$in/baseline-results.json"
+[ -n "$after" ] && final_results="$in/after-results.json"
+measured='[]'
+if [ -f "$final_results" ] && jq -e '.suites' "$final_results" >/dev/null 2>&1; then
+  measured=$(jq -c --argjson plan "$plan" '
+    def walk(titles): (.specs[]? | {file, ok, titles: (titles + [.title])}),
+                      (.suites[]? as $c | $c | walk(titles + [$c.title]));
+    [.suites[]? as $s | $s | walk([$s.title])] as $specs
+    | [($plan.unskipped_tests // [])[] as $t
+       | [$specs[] | select((.file | tostring) as $f
+                            | (($t.file | endswith($f)) or ($f | endswith($t.file))))
+                   | select(.titles | index($t.test_name))] as $hits
+       | {file: $t.file, test_name: $t.test_name, bug: $t.bug,
+          state: (if ($hits | length) == 0 then "not-run"
+                  elif all($hits[]; .ok) then "green" else "red" end)}]
+  ' "$final_results")
+fi
+
+publish_patch() {
+  local work msg tip
+  work=$(mktemp -d)
+  git clone --quiet --no-tags --depth 1 --single-branch --branch "$BRANCH" \
+    "https://github.com/${REPO}.git" "$work/repo"
+  cd "$work/repo"
+  git config core.hooksPath /dev/null
+  git config user.name "qa-processes[bot]"
+  git config user.email "qa-processes[bot]@users.noreply.github.com"
+
+  msg="$work/message"
+  {
+    echo "test: repair stale un-skipped tests (unskip ${VERSION}, ${CELL})"
+    echo ""
+    jq -r 'def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("@"; "@\u200b") | .[0:400];
+           [.root_cause, .fix] | map(select(. != null and . != "") | clean) | .[]' <<< "$meta" \
+      | fold -s -w 72
+    echo ""
+    echo "The scoped specs of the ${CELL} cell failed ${baseline_failed} time(s)"
+    echo "before this change and ${after_failed} after it, in ${RUN_URL}"
+  } > "$msg"
+
+  for attempt in 1 2; do
+    tip=$(git rev-parse HEAD)
+    if [ "$attempt" -eq 1 ] && [ -n "$start_sha" ] && [ "$tip" != "$start_sha" ]; then
+      echo "::warning::${BRANCH} moved from ${start_sha} to ${tip} since the agent started"
+    fi
+    if ! git apply --index "$patch"; then
+      echo "the change does not apply to the tip of ${BRANCH}" > "$reason_file"
+      return 1
+    fi
+    git commit --quiet -F "$msg"
+    if git -c http.extraHeader="$GIT_PUSH_HEADER" push --quiet origin "HEAD:refs/heads/${BRANCH}"; then
+      return 0
+    fi
+    git -c http.extraHeader="$GIT_PUSH_HEADER" fetch --quiet --depth 1 origin "$BRANCH"
+    git reset --quiet --hard FETCH_HEAD
+  done
+  echo "the push to ${BRANCH} was rejected twice" > "$reason_file"
+  return 1
+}
+
+# A change is pushed when the workflow's run shows it makes the scoped specs
+# pass, or at least fail fewer times than before; never when it is refused.
+if [ "$run" = "true" ] && [ -s "$patch" ]; then
+  if ! reason=$(bash "$scripts/nightly-fix-check-patch.sh" "$patch" fix); then
+    echo "::warning::the agent's change for ${CELL} is refused: ${reason}"
+    reason="refused: ${reason}"
+  elif [ "$after" = "green" ] || { [ "$after" = "red" ] && [ "$after_failed" -lt "$baseline_failed" ]; }; then
+    reason_file=$(mktemp)
+    if (publish_patch); then
+      pushed=true
+      reason=""
+    else
+      push_blocked=true
+      reason=$(cat "$reason_file")
+      reason=${reason:-"the change could not be pushed to ${BRANCH}"}
+      cp "$patch" "$(dirname "$result")/undelivered-${CELL}.patch"
+    fi
+  else
+    reason="not pushed: the specs failed ${baseline_failed} time(s) before the change and ${after_failed} after it"
+  fi
+fi
+
+if [ "$unknown" = "true" ]; then
+  verdict="blocked"
+elif [ "$run" != "true" ]; then
+  verdict="not-applicable"
+elif [ "$pushed" = "true" ] || [ "$push_blocked" = "true" ]; then
+  if [ "$after" = "green" ]; then verdict="fixed"; else verdict="partial"; fi
+elif [ "$baseline" = "green" ]; then
+  verdict="green"
+else
+  verdict="blocked"
+fi
+# A green change that could not be pushed still reads "fixed": finalize reports
+# it as undelivered rather than verified.
+
+# Reopen the closed bug of a test the agent judged a product bug, only when the
+# workflow's run shows it still failing and the bug is a camunda/camunda issue.
+reopened='[]'
+if [ "$run" = "true" ]; then
+  while IFS=$'\t' read -r file name bug; do
+    [ -n "$bug" ] || continue
+    if ! [[ "$bug" =~ ^https://github\.com/${REPO}/issues/([0-9]+)$ ]]; then
+      continue
+    fi
+    number="${BASH_REMATCH[1]}"
+    state=$(gh api "repos/${REPO}/issues/${number}" --jq '.state' 2>/dev/null || echo unknown)
+    # An open bug was reopened by an earlier cell or by a human: it is listed,
+    # not commented on again.
+    if [ "$state" = "closed" ]; then
+      gh api --method PATCH "repos/${REPO}/issues/${number}" -f state=open >/dev/null || continue
+    elif [ "$state" = "open" ]; then
+      reopened=$(jq -c --arg url "$bug" '. + [{issue_url: $url, was: "open"}]' <<< "$reopened")
+      continue
+    else
+      continue
+    fi
+    body=$(jq -rn --arg file "$file" --arg name "$name" --arg cell "$CELL" \
+             --arg pr "$PR_NUMBER" --arg repo "$REPO" --arg run "$RUN_URL" '
+      def clean: gsub("[[:cntrl:]`]"; " ") | gsub("@"; "@\u200b") | .[0:200];
+      "The test `\($file | clean)` › \($name | clean) still fails against a live `\($cell)` " +
+      "environment after its skip was removed in https://github.com/\($repo)/pull/\($pr) " +
+      "(verification run: \($run)), so this bug is reopened. The unskip verify agent judged " +
+      "the failure a product bug, and the test run of the workflow confirms it.\n\n---\n" +
+      "_Generated by the C8 Orchestration Cluster Unskip Verify workflow_"')
+    gh api "repos/${REPO}/issues/${number}/comments" -f body="$body" >/dev/null || true
+    reopened=$(jq -c --arg url "$bug" --arg was "$state" '. + [{issue_url: $url, was: $was}]' <<< "$reopened")
+  done < <(jq -r --argjson meta "$meta" '
+      .[] | select(.state == "red") as $t
+      | select(any(($meta.tests // [])[]?;
+                   type == "object" and .outcome == "product-bug"
+                   and .file == $t.file and .test_name == $t.test_name))
+      | [$t.file, $t.test_name, ($t.bug // "")] | @tsv' <<< "$measured")
+fi
+
+if [ "$(jq 'length' <<< "$reopened")" -gt 0 ] && [ -n "$PR_NUMBER" ]; then
+  body=$(jq -rn --argjson reopened "$reopened" --arg cell "$CELL" --arg run "$RUN_URL" '
+    "Still failing in the `\($cell)` environment: the agent judged these failures product bugs " +
+    "and the test run of the workflow (\($run)) confirms them. The tests stay un-skipped and " +
+    "their bugs are open:\n\n" +
+    ([$reopened[] | "- \(.issue_url)" + (if .was == "closed" then " (reopened)" else "" end)] | join("\n")) +
+    "\n\n---\n_Generated by the C8 Orchestration Cluster Unskip Verify workflow_"')
+  gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$body" >/dev/null || true
+fi
+
+agent_reported=false
+jq -e '(.verdict | type) == "string"' <<< "$meta" >/dev/null 2>&1 && agent_reported=true
+
+jq -n \
+  --arg cell "$CELL" --arg category "$CATEGORY" --arg database "$DATABASE" \
+  --arg tasklist_mode "$TASKLIST_MODE" --arg run_url "$RUN_URL" \
+  --arg run "$run" --argjson unknown "$unknown" --arg baseline "$baseline" --arg after "$after" \
+  --arg agent_step "$agent_step" --argjson agent_reported "$agent_reported" \
+  --arg verdict "$verdict" --argjson pushed "$pushed" --argjson push_blocked "$push_blocked" \
+  --arg reason "$reason" --argjson measured "$measured" --argjson reopened "$reopened" \
+  --argjson meta "$meta" --argjson plan "$plan" '
+  def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("@"; "@\u200b") | .[0:300];
+  def note($m; $f; $n): [($m.tests // [])[]? | select(type == "object" and .file == $f and .test_name == $n)
+                         | .note // empty | select(. != "") | clean] | first // "";
+  {
+    cell: $cell, category: $category, database: $database,
+    tasklist_mode: $tasklist_mode, run_url: $run_url,
+    applicable: ($run == "true" or $unknown),
+    baseline: (if $baseline == "" then null else $baseline end),
+    after: (if $after == "" then null else $after end),
+    agent_step: $agent_step,
+    agent_reported: $agent_reported,
+    verdict: $verdict,
+    pushed: $pushed,
+    push_blocked: $push_blocked,
+    push_blocked_reason: (if $reason == "" then null else ($reason | clean) end),
+    reopened: $reopened,
+    tests: [$measured[] | . as $t
+            | {file, test_name,
+               outcome: (if .state == "green" then (if $pushed then "fixed" else "green" end)
+                         elif .state == "not-run" then "not-run"
+                         elif ([$reopened[].issue_url] | index($t.bug)) then "product-bug"
+                         else "still-red" end),
+               note: note($meta; .file; .test_name)}],
+    manual_markers: [($meta.manual_markers // [])[]? | select(type == "object")
+                     | {path: (.path | clean), line: ((.line | tonumber?) // 0),
+                        outcome: (.outcome | clean), note: (.note // "" | clean)}],
+    meta: {root_cause: ($meta.root_cause // "" | clean), note: ($meta.note // "" | clean)},
+    plan: {spec_paths: ($plan.spec_paths // []),
+           unskipped_tests: ($plan.unskipped_tests // []),
+           manual_markers: ($plan.manual_markers // []),
+           unsupported: ($plan.unsupported // [])}
+  }' > "$result"
+cat "$result"
