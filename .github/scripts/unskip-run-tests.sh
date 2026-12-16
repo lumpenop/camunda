@@ -47,5 +47,5 @@ as_agent timeout --kill-after=30 1800 npx --no-install playwright test "${args[@
 
 # Nothing the tests started may outlive the run, so no process of the agent
 # user is left to watch or change what the next step reads.
-sudo -n pkill -KILL -u agent || true
+/usr/local/bin/oc-agent-kill || exit 1
 exit "$status"

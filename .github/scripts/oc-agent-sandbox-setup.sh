@@ -49,6 +49,7 @@ sudo install -m 755 "$scripts/oc-agent-ro.sh" /usr/local/bin/agent-ro
 sudo install -m 755 "$scripts/oc-agent-lint.sh" /usr/local/bin/agent-lint
 sudo install -m 755 "$scripts/oc-agent-eslint.sh" /usr/local/bin/oc-agent-eslint
 sudo install -m 755 "$scripts/unskip-run-tests.sh" /usr/local/bin/unskip-run-tests
+sudo install -m 755 "$scripts/oc-agent-kill.sh" /usr/local/bin/oc-agent-kill
 sudo install -m 755 "$scripts/oc-agent-git.sh" /usr/local/bin/agent-git
 
 # agent-git and the jobs that run git after the agent check the workspace's

@@ -41,5 +41,5 @@ sudo -n -u agent -- env -i \
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
   GIT_OPTIONAL_LOCKS=0 GIT_PAGER=cat PAGER=cat \
   timeout --kill-after=10 120 "$cmd" "$@" 9>&- || status=$?
-sudo -n pkill -KILL -u agent 2>/dev/null || true
+/usr/local/bin/oc-agent-kill || exit 1
 exit "$status"
