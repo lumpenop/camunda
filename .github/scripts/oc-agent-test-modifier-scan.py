@@ -28,6 +28,8 @@ CHAIN = r"(?:\.[A-Za-z_$][\w$]*)*"
 LINE_SKIP = re.compile(r"\b" + OBJ + CHAIN + r"\.skip\b")
 
 CHECKS = [
+    (re.compile(r"\\u[0-9A-Fa-f{]"),
+     "the change uses a unicode escape, which can spell an identifier"),
     (re.compile(r"\b" + OBJ + CHAIN + r"\.(?:fixme|only|fail)\b"),
      "the change adds test.fixme, test.fail or .only"),
     (re.compile(r"\b(?:testInfo|info\(\))\.(?:skip|fixme|fail)\b"),
@@ -94,7 +96,9 @@ def normalise(text):
 
 def added_runs(patch):
     runs, cur, in_hunk = [], [], False
-    for line in patch.splitlines():
+    # Only "\n" ends a diff line; splitlines() would also break on \v, \f
+    # and others, cutting an added line before its modifier.
+    for line in patch.split("\n"):
         if line.startswith("diff --git "):
             in_hunk = False
         elif line.startswith("@@ "):
@@ -124,7 +128,8 @@ def main():
     configure = retries = False
     for run in runs:
         line_skips += sum(len(LINE_SKIP.findall(line)) for line in run)
-        raw = "\n".join(run)
+        # \r, U+2028 and U+2029 end a line in JavaScript.
+        raw = re.sub("[\r\u2028\u2029]", "\n", "\n".join(run))
         variants = [normalise(raw), normalise(strip_comments(raw))]
         for text in variants:
             for pattern, reason in CHECKS:
