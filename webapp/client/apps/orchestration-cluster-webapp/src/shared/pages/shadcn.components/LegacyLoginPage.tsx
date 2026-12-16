@@ -104,6 +104,7 @@ const LegacyLoginPage: React.FC<Props> = ({title}) => {
 													<Input
 														{...input}
 														id={input.name}
+														autoFocus
 														placeholder={t('loginUsernameFieldPlaceholder')}
 														aria-required="true"
 														aria-invalid={isInvalid}
