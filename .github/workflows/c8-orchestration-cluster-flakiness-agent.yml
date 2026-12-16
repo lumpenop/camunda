@@ -254,7 +254,7 @@ jobs:
 
       - name: Install suite dependencies for lint
         working-directory: ${{ steps.ws.outputs.dir }}/${{ env.SUITE_PATH }}
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Set up the agent sandbox
         env:
@@ -546,7 +546,7 @@ jobs:
       # not a rejection of the patch.
       - name: Install suite dependencies for lint
         working-directory: ${{ env.SUITE_PATH }}
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Lint the change
         id: lint
