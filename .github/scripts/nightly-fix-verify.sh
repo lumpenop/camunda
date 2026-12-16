@@ -92,13 +92,15 @@ statuses() {
     || jq -cn --argjson tests "$tests_json" '[$tests[] | {key: "\(.file)::\(.test_name)", value: "missing"}] | from_entries'
 }
 
-# Every failed run in the last report, named by file, title path and project.
+# Every failed or flaky run in the last report, named by file, title path and
+# project: a flaky run failed before a retry passed, and Playwright exits 0.
 # The suite's teardown projects run in full whatever the filter, so a run
 # also covers tests the change does not name.
 failures() {
   jq -c '
     def walk(titles): (.specs[]? as $sp | $sp.tests[]? | select(.status != "skipped")
-                       | select(.status == "unexpected" or (.expectedStatus // "passed") != "passed")
+                       | select(.status == "unexpected" or .status == "flaky"
+                                or (.expectedStatus // "passed") != "passed")
                        | "\($sp.file) › \((titles + [$sp.title]) | join(" › ")) [\(.projectName // "")]"),
                       (.suites[]? as $c | $c | walk(titles + [$c.title]));
     [.suites[]? as $s | $s | walk([])] | unique' "${suite}/json-report/results.json" 2>/dev/null || echo '[]'
