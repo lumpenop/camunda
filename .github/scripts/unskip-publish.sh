@@ -191,7 +191,16 @@ publish_patch() {
 # A change is pushed when the workflow's run shows it makes the scoped specs
 # pass, or at least fail fewer times than before; never when it is refused.
 if [ "$run" = "true" ] && [ -s "$patch" ]; then
-  if ! reason=$(bash "$scripts/nightly-fix-check-patch.sh" "$patch" fix); then
+  # The check reads the files the patch edits from the branch it applies to.
+  target=$(mktemp -d)
+  if ! git clone --quiet --no-tags --depth 1 --single-branch --branch "$BRANCH" \
+      "https://github.com/${REPO}.git" "$target/repo" >/dev/null 2>&1; then
+    reason="could not clone ${BRANCH} to check the change against"
+  fi
+  if [ -n "${reason:-}" ]; then
+    echo "::warning::the agent's change for ${CELL} is not checked: ${reason}"
+    reason="refused: ${reason}"
+  elif ! reason=$(OC_SCAN_ROOT="$target/repo" bash "$scripts/nightly-fix-check-patch.sh" "$patch" fix); then
     echo "::warning::the agent's change for ${CELL} is refused: ${reason}"
     reason="refused: ${reason}"
   elif ! report_ok "$after_results"; then
