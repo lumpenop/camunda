@@ -16,6 +16,7 @@ import io.camunda.zeebe.model.bpmn.BpmnModelInstance;
 import io.camunda.zeebe.protocol.record.Record;
 import io.camunda.zeebe.protocol.record.ValueType;
 import io.camunda.zeebe.protocol.record.intent.IncidentIntent;
+import io.camunda.zeebe.protocol.record.intent.JobIntent;
 import io.camunda.zeebe.protocol.record.intent.ProcessInstanceIntent;
 import io.camunda.zeebe.protocol.record.value.BpmnElementType;
 import io.camunda.zeebe.protocol.record.value.DeploymentRecordValue;
@@ -130,6 +131,42 @@ public final class ExclusiveGatewayTest {
             .map(s -> s.getValue().getElementId())
             .collect(Collectors.toList());
     assertThat(takenSequenceFlows).contains("s2").doesNotContain("s1");
+  }
+
+  @Test
+  public void shouldPassEachConcurrentTokenThroughExclusiveJoin() {
+    // given a parallel fork whose two branches both reach the same exclusive gateway
+    final String processId = Strings.newRandomValidBpmnId();
+    final String jobType = Strings.newRandomValidBpmnId();
+    final BpmnModelInstance processDefinition =
+        Bpmn.createExecutableProcess(processId)
+            .startEvent()
+            .parallelGateway("fork")
+            .exclusiveGateway("join")
+            .serviceTask("after", t -> t.zeebeJobType(jobType))
+            .endEvent("end")
+            .moveToNode("fork")
+            .connectTo("join")
+            .done();
+    ENGINE.deployment().withXmlResource(processDefinition).deploy();
+
+    // when
+    final long processInstanceKey = ENGINE.processInstance().ofBpmnProcessId(processId).create();
+
+    // then the exclusive gateway does not merge the tokens: it completes once per token and
+    // each token continues to the service task
+    assertThat(
+            RecordingExporter.processInstanceRecords(ProcessInstanceIntent.ELEMENT_COMPLETED)
+                .withProcessInstanceKey(processInstanceKey)
+                .withElementId("join")
+                .limit(2))
+        .hasSize(2);
+    assertThat(
+            RecordingExporter.jobRecords(JobIntent.CREATED)
+                .withProcessInstanceKey(processInstanceKey)
+                .withType(jobType)
+                .limit(2))
+        .hasSize(2);
   }
 
   @Test
