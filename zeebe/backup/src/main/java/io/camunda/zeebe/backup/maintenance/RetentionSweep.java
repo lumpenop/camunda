@@ -48,8 +48,10 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Blocking, single-partition maintenance. Run off actor threads, at most once concurrently per log.
- * Grace must exceed clock skew plus the longest concurrent upload or backup preparation. Every
- * listing and manifest read finishes before the first delete; failed deletes are retried next pass.
+ * Grace must exceed listing delay and clock skew plus the longest upload or backup preparation.
+ * This is not a writer fence: after grace, writers must not reuse a superseded snapshot or restart
+ * an abandoned upload under the same keys during deletion. Every listing and manifest read finishes
+ * before the first delete; failed deletes are retried next pass.
  */
 public final class RetentionSweep {
   private static final Logger LOG = LoggerFactory.getLogger(RetentionSweep.class);
@@ -115,12 +117,17 @@ public final class RetentionSweep {
     }
 
     Result run() {
+      // A backup published during inventory can reference objects we have already scanned past.
+      final var wildcard =
+          new BackupIdentifierWildcardImpl(
+              Optional.empty(), Optional.of(logId.partitionId()), CheckpointPattern.any());
+      final var statuses = backups.list(wildcard).join();
       final var historyPrefix = LogId.historiesPrefix(logId.clusterId(), logId.tenantId());
       scan(historyPrefix, this::loadHistory);
       final var inventory = new SnapshotInventory(store, logId, cutoff);
       final var complete = inventory.load();
       complete.forEach(s -> snapshots.put(s.manifest().snapshotId(), s.manifest()));
-      retainBackups();
+      statuses.forEach(this::retain);
       if (!broken.isEmpty()) {
         LOG.error(
             "Skipping retention for {}: missing snapshot or log coverage for {}", logId, broken);
@@ -139,29 +146,31 @@ public final class RetentionSweep {
       final var dead = deadHistories();
       final var incomplete = inventory.incomplete();
       incomplete.keySet().removeAll(retained);
+      // A retry may have refreshed files or published its manifest since the inventory. Check all
+      // candidates before the first delete so a failed listing still aborts the whole pass.
+      incomplete.keySet().removeIf(id -> !stillIncomplete(id));
       final var result =
           new Result(segments.size(), deletedSnapshots, incomplete.size(), dead.size(), List.of());
-      delete(snapshotKeys);
       incomplete.values().forEach(this::delete);
+      delete(snapshotKeys);
       delete(segments);
       delete(dead);
       LOG.info("Retention for {}: {}", logId, result);
       return result;
     }
 
-    private void retainBackups() {
-      final var wildcard =
-          new BackupIdentifierWildcardImpl(
-              Optional.empty(), Optional.of(logId.partitionId()), CheckpointPattern.any());
-      for (final var status : backups.list(wildcard).join()) {
-        if (status.statusCode() == BackupStatusCode.COMPLETED
-            || status.statusCode() == BackupStatusCode.IN_PROGRESS) {
-          retain(status);
-        }
-      }
+    private boolean stillIncomplete(final String id) {
+      final var marker = logId.snapshotManifestKey(id);
+      return scan(
+          logId.snapshotPrefix(id),
+          object -> !object.key().equals(marker) && !object.lastModified().isAfter(cutoff));
     }
 
     private void retain(final BackupStatus status) {
+      if (status.statusCode() != BackupStatusCode.COMPLETED
+          && status.statusCode() != BackupStatusCode.IN_PROGRESS) {
+        return;
+      }
       final var descriptor = status.descriptor().orElseThrow();
       final var history = descriptor.historyId();
       if (history.isPresent()
@@ -171,7 +180,11 @@ public final class RetentionSweep {
       }
       if (status.statusCode() == BackupStatusCode.IN_PROGRESS) {
         // Initial streaming manifests may not yet be stamped with their history.
-        history.ifPresent(id -> resolveLineage(id, live::add));
+        if (history.isEmpty()) {
+          live.addAll(histories.keySet());
+        } else {
+          resolveLineage(history.get(), live::add);
+        }
         protectPending(descriptor);
         return;
       }
@@ -254,7 +267,7 @@ public final class RetentionSweep {
 
     private long exportStart(final SnapshotManifest snapshot) {
       final long exported = snapshot.minExportedPosition();
-      return exported > 0 && exported < Long.MAX_VALUE ? exported + 1 : Long.MAX_VALUE;
+      return exported >= 0 && exported < Long.MAX_VALUE ? exported + 1 : Long.MAX_VALUE;
     }
 
     private int planSnapshots(final List<ArchivedSnapshot> complete, final UUID current) {
@@ -283,23 +296,30 @@ public final class RetentionSweep {
         final List<ArchivedSnapshot> complete, final UUID current) {
       final var active = onLineage(current);
       long position = legacyStart;
-      // Newest first: uploads can outpace grace. The first aged snapshot proves supersession;
-      // it and every newer candidate must still support exporter recovery.
+      boolean hasAnchor = false;
+      // Only current-history or untagged snapshots are selectable by the coordinator. A fresh
+      // upload can have a lower index than the first aged candidate and still need older log.
       for (final var snapshot : complete) {
         final var manifest = snapshot.manifest();
         if (!active.test(manifest)) {
           continue;
         }
-        position = Math.min(position, exportStart(manifest));
         if (!snapshot.lastModified().isAfter(cutoff)) {
+          if (hasAnchor || !manifest.historyId().orElse(current).equals(current)) {
+            continue;
+          }
           retained.add(manifest.snapshotId());
-          starts.merge(current, manifest.index() + 1, Math::min);
-          retainLog(current, position);
-          return true;
+          hasAnchor = true;
         }
+        starts.merge(current, manifest.index() + 1, Math::min);
+        position = Math.min(position, exportStart(manifest));
       }
-      oldestNeededIndex = 1;
-      return false;
+      if (hasAnchor) {
+        retainLog(current, position);
+      } else {
+        oldestNeededIndex = 1;
+      }
+      return hasAnchor;
     }
 
     private void retainLog(final UUID current, final long activeStart) {
@@ -405,17 +425,17 @@ public final class RetentionSweep {
       return childrenFirst.stream().map(logId::historyManifestKey).toList();
     }
 
-    private void scan(final String prefix, final Predicate<StoredObject> visit) {
+    private boolean scan(final String prefix, final Predicate<StoredObject> visit) {
       String cursor = null;
       while (true) {
         final var page = store.list(prefix, cursor, PAGE_SIZE);
         for (final var object : page) {
           if (!visit.test(object)) {
-            return;
+            return false;
           }
         }
         if (page.size() < PAGE_SIZE) {
-          return;
+          return true;
         }
         cursor = page.getLast().key();
       }

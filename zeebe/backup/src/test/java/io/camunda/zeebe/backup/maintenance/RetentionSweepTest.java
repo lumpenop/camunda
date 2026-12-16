@@ -61,7 +61,7 @@ final class RetentionSweepTest {
   private static final Duration GRACE = Duration.ofMinutes(5);
   private static final String SST = "000007.sst";
 
-  // Each step archives a snapshot, streams three more entries, then takes or deletes a backup.
+  // Each minute, archive a snapshot, stream three more entries, then take or delete a backup.
   // Two records per index make position/index mix-ups observable, including across forks.
   @Property(tries = 80)
   void shouldKeepExactlyTheRestorableSuffix(
@@ -73,12 +73,22 @@ final class RetentionSweepTest {
     final var expected = new HashSet<String>();
     expected.add(LOG_ID.historyManifestKey(ROOT));
     final var segments = new ArrayList<String>();
+    final var dead = new UUID(2, 0);
+    log.history(HistoryManifest.root(dead, 1, START.minusSeconds(1)));
+    log.segment(dead, 1);
+    final int sweepMinute = 12;
+    final int lastAged = Math.min(steps.size() - 1, sweepMinute - graceMinutes);
+    // A fork after the cutoff has no aged snapshot of its own yet.
+    final boolean freshFork =
+        steps.subList(lastAged + 1, steps.size()).stream().anyMatch(a -> (a & 1) != 0);
+    final int anchor = freshFork ? 0 : lastAged;
     UUID history = ROOT;
-    int first = legacy ? 0 : steps.size() * 3 - 2;
+    int first = legacy || freshFork ? 0 : Integer.MAX_VALUE;
     if (legacy) {
       log.backup(Optional.empty(), Optional.empty(), 2, 1, COMPLETED);
     }
     for (int i = 0; i < steps.size(); i++) {
+      log.now = START.plus(Duration.ofMinutes(i));
       final int action = steps.get(i);
       final int index = i * 3 + 1;
       if ((action & 1) != 0) {
@@ -91,7 +101,7 @@ final class RetentionSweepTest {
       }
       final var snapshot = log.snapshot(history, index, index * 2L);
       final boolean deleted = (action & 2) != 0;
-      if (!deleted || i == steps.size() - 1) {
+      if (!deleted || i >= anchor) {
         expected.addAll(SnapshotArchive.objectKeys(LOG_ID, snapshot));
         first = Math.min(first, index);
       }
@@ -99,7 +109,11 @@ final class RetentionSweepTest {
         segments.add(log.segment(history, n));
       }
       if ((action & 4) != 0) {
-        log.store.put(LOG_ID.snapshotPrefix(id(index + 1)) + SST, new byte[0]);
+        final var incomplete = LOG_ID.snapshotPrefix(id(index + 1)) + SST;
+        log.store.put(incomplete, new byte[0]);
+        if (i > lastAged) {
+          expected.add(incomplete);
+        }
       }
       log.backup(
           Optional.of(history),
@@ -109,13 +123,10 @@ final class RetentionSweepTest {
           deleted ? DELETED : COMPLETED);
     }
     expected.addAll(segments.subList(first, segments.size()));
-    final var dead = new UUID(2, 0);
-    log.history(HistoryManifest.root(dead, 1, START.minusSeconds(1)));
-    log.segment(dead, 1);
-    final var grace = Duration.ofMinutes(graceMinutes);
 
     // when
-    final var result = log.sweep(grace, START.plus(grace));
+    final var result =
+        log.sweep(Duration.ofMinutes(graceMinutes), START.plus(Duration.ofMinutes(sweepMinute)));
 
     // then
     assertThat(result.brokenBackups()).isEmpty();
@@ -221,7 +232,8 @@ final class RetentionSweepTest {
 
     // then
     assertThat(result.snapshots()).isOne();
-    assertThat(deletes).containsExactly(oldKeys.getLast(), oldKeys.getFirst(), segment);
+    assertThat(deletes).containsExactly(oldKeys.getLast(), oldKeys.getFirst());
+    assertThat(log.keys()).contains(segment);
     assertThat(log.keys()).containsAll(SnapshotArchive.objectKeys(LOG_ID, newer));
   }
 
@@ -268,6 +280,8 @@ final class RetentionSweepTest {
             "contents/1/2/0/000007.sst",
             LOG_ID.snapshotsPrefix() + "hint",
             LOG_ID.snapshotPrefix("future") + SST,
+            LOG_ID.snapshotManifestKey("0-future"),
+            incomplete + "other.checksum",
             LOG_ID.snapshotPrefix(old.snapshotId()) + "unknown.bin",
             incomplete + "000001.future",
             incomplete + "nested/" + SST,
@@ -334,6 +348,32 @@ final class RetentionSweepTest {
   }
 
   @Test
+  void shouldNotReportBackupsCompletedAfterTheSnapshotListingAsBroken() {
+    // given
+    final var log = new Log();
+    log.snapshot(ROOT, 1, 2);
+    log.now = START.plus(GRACE);
+    log.wrap(
+        new ForwardingObjectStore(log.store) {
+          @Override
+          public List<StoredObject> list(
+              final String prefix, final String cursor, final int limit) {
+            final var page = super.list(prefix, cursor, limit);
+            if (prefix.equals(LOG_ID.snapshotsPrefix())) {
+              final var snapshot = log.snapshot(ROOT, 2, 4);
+              log.segment(ROOT, 3);
+              log.backup(Optional.of(ROOT), Optional.of(snapshot.snapshotId()), 6, 5, COMPLETED);
+            }
+            return page;
+          }
+        });
+
+    // when / then
+    assertThat(log.sweep().brokenBackups()).isEmpty();
+    assertThat(log.keys()).contains(LOG_ID.snapshotManifestKey(id(2)));
+  }
+
+  @Test
   void shouldAbortBeforeAnyDeletesOnFailedListingOrManifestRead() {
     // given
     final var log = new Log();
@@ -357,8 +397,8 @@ final class RetentionSweepTest {
     assertThat(log.keys()).isEqualTo(before);
     log.wrap(log.store);
     when(log.backups.list(any()))
-        .thenReturn(
-            CompletableFuture.failedFuture(new IllegalStateException("backup list failed")));
+        .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("backup list failed")))
+        .thenReturn(CompletableFuture.completedFuture(List.of()));
     assertThatThrownBy(log::sweep).hasRootCauseMessage("backup list failed");
     assertThat(log.keys()).isEqualTo(before);
     log.store.put(LOG_ID.snapshotManifestKey(id(3)), new byte[0]);
@@ -442,6 +482,153 @@ final class RetentionSweepTest {
   }
 
   @Test
+  void shouldProtectAllHistoriesUntilPreparationIdentifiesTheFork() {
+    // given
+    final var log = new Log();
+    final var fork = new UUID(1, 1);
+    log.history(HistoryManifest.fork(fork, 1, ROOT, 1, 2, START));
+    log.history(HistoryManifest.root(new UUID(2, 1), 1, START.plusSeconds(1)));
+    log.segment(ROOT, 1);
+    log.segment(fork, 2);
+    log.backup(Optional.empty(), Optional.empty(), 6, 1, IN_PROGRESS);
+    final var before = log.keys();
+
+    // when / then
+    log.sweep();
+    assertThat(log.keys()).isEqualTo(before);
+  }
+
+  @Test
+  void shouldNotTrimFromAnAncestorSnapshotUnavailableToTheCoordinator() {
+    // given
+    final var log = new Log();
+    final var child = new UUID(1, 1);
+    log.history(HistoryManifest.fork(child, 1, ROOT, 1, 2, START));
+    log.segment(child, 2);
+    log.snapshot(ROOT, 1, 2);
+    final var first = log.segment(ROOT, 1);
+
+    // when / then
+    log.sweep();
+    assertThat(log.keys()).contains(first);
+  }
+
+  @Test
+  void shouldKeepTheLogFromPositionOneForAnExporterAtZero() {
+    // given
+    final var log = new Log();
+    log.snapshot(ROOT, 4, 0);
+    for (int i = 1; i <= 5; i++) {
+      log.segment(ROOT, i);
+    }
+
+    // when / then
+    assertThat(log.sweep().segments()).isZero();
+  }
+
+  @Test
+  void shouldKeepReplayAndExporterLogForALateLowerIndexUpload() {
+    // given
+    final var log = new Log();
+    log.snapshot(ROOT, 4, 8);
+    final var obsolete = log.segment(ROOT, 1);
+    final var exporter = log.segment(ROOT, 2);
+    final var replay = log.segment(ROOT, 3);
+    log.segment(ROOT, 4);
+    log.segment(ROOT, 5);
+    log.now = START.plus(GRACE);
+    log.snapshot(ROOT, 2, 2);
+
+    // when / then
+    log.sweep();
+    assertThat(log.keys()).contains(exporter, replay).doesNotContain(obsolete);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void shouldSkipAnExpiredUploadRetriedAfterInventory(final boolean completed) {
+    // given
+    final var log = new Log();
+    final var file = LOG_ID.snapshotPrefix(id(1)) + SST;
+    log.store.put(file, new byte[0]);
+    log.now = START.plus(GRACE);
+    log.wrap(
+        new ForwardingObjectStore(log.store) {
+          @Override
+          public List<StoredObject> list(
+              final String prefix, final String cursor, final int limit) {
+            final var page = super.list(prefix, cursor, limit);
+            if (prefix.equals(LOG_ID.snapshotsPrefix())) {
+              if (completed) {
+                log.snapshot(ROOT, 1, 2);
+              } else {
+                log.store.put(file, new byte[0]);
+              }
+            }
+            return page;
+          }
+        });
+
+    // when / then
+    assertThat(log.sweep().incompleteUploads()).isZero();
+    assertThat(log.keys()).contains(file);
+    if (completed) {
+      assertThat(log.keys()).contains(LOG_ID.snapshotManifestKey(id(1)));
+    }
+  }
+
+  @Test
+  void shouldSkipAPartialListingOfAnAgedCompleteSnapshot() {
+    // given: only the recheck sees the commit marker
+    final var log = new Log();
+    final var snapshot = log.snapshot(ROOT, 1, 2);
+    log.wrap(
+        new ForwardingObjectStore(log.store) {
+          @Override
+          public List<StoredObject> list(
+              final String prefix, final String cursor, final int limit) {
+            final var page = super.list(prefix, cursor, limit);
+            return prefix.equals(LOG_ID.snapshotsPrefix()) ? List.of(page.getFirst()) : page;
+          }
+        });
+
+    // when / then
+    assertThat(log.sweep().incompleteUploads()).isZero();
+    assertThat(log.keys()).containsAll(SnapshotArchive.objectKeys(LOG_ID, snapshot));
+  }
+
+  @Test
+  void shouldReclaimAnOrphanedSnapshotChecksum() {
+    // given
+    final var log = new Log();
+    final var checksum = LOG_ID.snapshotPrefix(id(1)) + id(1) + ".checksum";
+    log.store.put(checksum, new byte[0]);
+
+    // when / then
+    assertThat(log.sweep().incompleteUploads()).isOne();
+    assertThat(log.keys()).doesNotContain(checksum);
+  }
+
+  @Test
+  void shouldAbortIfAListedCanonicalManifestDisappears() {
+    // given
+    final var log = new Log();
+    log.snapshot(ROOT, 1, 2);
+    log.wrap(
+        new ForwardingObjectStore(log.store) {
+          @Override
+          public Optional<byte[]> get(final String key) {
+            return key.equals(LOG_ID.snapshotManifestKey(id(1)))
+                ? Optional.empty()
+                : super.get(key);
+          }
+        });
+
+    // when / then
+    assertThatThrownBy(log::sweep).hasMessageContaining("Snapshot manifest disappeared");
+  }
+
+  @Test
   void shouldRejectUnsafeGrace() {
     final var log = new Log();
     assertThatThrownBy(() -> log.sweep(GRACE.minusMillis(1), START))
@@ -462,7 +649,8 @@ final class RetentionSweepTest {
     Log() {
       when(clock.instant()).thenAnswer(ignored -> now);
       wrap(store);
-      when(backups.list(any())).thenReturn(CompletableFuture.completedFuture(statuses));
+      when(backups.list(any()))
+          .thenAnswer(ignored -> CompletableFuture.completedFuture(List.copyOf(statuses)));
       history(HistoryManifest.root(ROOT, 1, START));
     }
 

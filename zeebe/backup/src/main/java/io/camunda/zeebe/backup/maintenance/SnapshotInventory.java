@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
@@ -59,6 +60,12 @@ final class SnapshotInventory extends ForwardingObjectStore {
     return incomplete;
   }
 
+  // Keep the original list pages and cursors, but only let the archive parse owned manifests.
+  @Override
+  public Optional<byte[]> get(final String key) {
+    return manifests.contains(key) ? delegate.get(key) : Optional.empty();
+  }
+
   @Override
   public List<StoredObject> list(
       final String prefix, final @Nullable String startAfter, final int limit) {
@@ -72,14 +79,14 @@ final class SnapshotInventory extends ForwardingObjectStore {
       final var id = key.substring(prefix.length(), slash);
       final var name = key.substring(slash + 1);
       final boolean manifest = "manifest.json".equals(name);
-      if (manifest) {
+      if (manifest && canonicalId(id)) {
         manifests.add(key);
       }
       if (manifest || object.lastModified().isAfter(cutoff)) {
         excludedId = id;
         incomplete.remove(id);
       } else if (!id.equals(excludedId)
-          && snapshotFile(name)
+          && snapshotFile(id, name)
           && (incomplete.containsKey(id) || canonicalId(id))) {
         incomplete.computeIfAbsent(id, ignored -> new ArrayList<>()).add(key);
       }
@@ -95,8 +102,9 @@ final class SnapshotInventory extends ForwardingObjectStore {
   }
 
   // Without a manifest only known Zeebe and RocksDB checkpoint files belong to us.
-  private static boolean snapshotFile(final String name) {
+  private static boolean snapshotFile(final String id, final String name) {
     if (name.equals(FileBasedSnapshotStoreImpl.METADATA_FILE_NAME)
+        || (id + FileBasedSnapshotStoreImpl.CHECKSUM_SUFFIX).equals(name)
         || "CURRENT".equals(name)
         || "IDENTITY".equals(name)) {
       return true;
