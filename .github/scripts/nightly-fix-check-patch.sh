@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Checks one change the OC nightly fix agent wrote (as a patch) before any job
+# with a token or a live environment applies it.
+#
+# Usage: nightly-fix-check-patch.sh <patch> <kind>
+#   kind: fix  -- may not add test.skip/fixme/only or Playwright retries
+#         skip -- may add test.skip only behind the bug annotation the
+#                 publisher fills in ("// Skipped due to bug #{{BUG:<id>}}: {{BUG_URL:<id>}}")
+#
+# Prints the reason and exits 1 when the patch is refused, exits 0 otherwise.
+# Mirrors the review round's guard in c8-orchestration-cluster-review-round.yml.
+set -uo pipefail
+
+patch="$1"
+kind="$2"
+suite="qa/c8-orchestration-cluster-e2e-test-suite"
+
+refuse() {
+  echo "$1"
+  exit 1
+}
+
+[ -s "$patch" ] || refuse "the change is empty"
+
+allowed="^${suite}/(tests|pages|utils|resources|v2-stateless-tests)/|^${suite}/(fixtures|test-setup)\.ts$"
+# Tool configuration is looked up per directory, so a dotfile, a package
+# manifest, a *.config.* or a plain JavaScript file is refused even inside the
+# allowed directories: a later lint or test run would load it.
+tool_config='(^|/)(\.[^/]*|package\.(json5?|ya?ml)|[^/]*\.config\.[cm]?[jt]s|[^/]*\.[cm]?js)$'
+
+mapfile -t entries < <(git apply --numstat "$patch" 2>/dev/null | cut -f3)
+[ "${#entries[@]}" -gt 0 ] || refuse "the patch does not parse or lists no files"
+for entry in "${entries[@]}"; do
+  case "$entry" in
+    \"*) refuse "the patch contains a quoted path (${entry})" ;;
+  esac
+  # Renames print as "old => new", sometimes with braces around the
+  # differing segment: both sides must be allowed.
+  entry=${entry//\{/}
+  entry=${entry//\}/}
+  for f in ${entry//=>/ }; do
+    if ! [[ "$f" =~ $allowed ]] || [[ "$f" =~ $tool_config ]]; then
+      refuse "the change touches ${f}, which it may not change"
+    fi
+  done
+done
+
+grep -qE '^(new file|new|old) mode 120000' "$patch" && refuse "the change adds a symlink"
+grep -q '^GIT binary patch' "$patch" && refuse "the change carries a binary file"
+
+added=$(grep -E '^\+' "$patch" | grep -vE '^\+\+\+ ' || true)
+if grep -qE 'configure\([^)]*retries' <<< "$added" \
+   || { grep -qE 'configure\(' <<< "$added" && grep -qE '^\+\s*retries\s*:' <<< "$added"; }; then
+  refuse "the change sets Playwright retries"
+fi
+if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(fixme|only)\b' <<< "$added"; then
+  refuse "the change adds test.fixme or .only"
+fi
+
+skips=$(grep -cE '\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b' <<< "$added" || true)
+case "$kind" in
+  fix)
+    [ "$skips" -eq 0 ] || refuse "a fix change adds test.skip; only a product-bug skip change may"
+    ;;
+  skip)
+    [ "$skips" -gt 0 ] || refuse "a skip change adds no test.skip"
+    # Every added skip sits directly under the annotation, so each one is
+    # tied to the issue the publisher files.
+    annotation='^\+\s*// Skipped due to bug #\{\{BUG:[a-z0-9-]+\}\}: \{\{BUG_URL:[a-z0-9-]+\}\}\s*$'
+    prev=""
+    while IFS= read -r line; do
+      if [[ "$line" =~ ^\+ ]] && grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b' <<< "$line"; then
+        grep -qE "$annotation" <<< "$prev" \
+          || refuse "a test.skip is not directly under the bug annotation"
+      fi
+      prev="$line"
+    done < "$patch"
+    # Any other change rides along unverified, because a skip is never run.
+    others=$(grep -vE '^\+\s*(// Skipped due to bug .*|.*\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b.*)$' <<< "$added" || true)
+    if grep -qE '^\+' <<< "$others"; then
+      refuse "a skip change may only add skip annotations and test.skip lines"
+    fi
+    ;;
+  *)
+    refuse "unknown change kind '${kind}'"
+    ;;
+esac
+
+exit 0
