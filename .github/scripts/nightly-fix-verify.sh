@@ -57,7 +57,7 @@ for id in "${fix_ids[@]}"; do
     continue
   fi
   if [ "$(jq --arg id "$id" '[.[] | select(.id == $id)] | length' <<< "$plan")" -eq 0 ]; then
-    record "$id" skipped "the change names no dispatched test to run"
+    record "$id" rejected "the change names no dispatched test to run"
     continue
   fi
   checked[$id]=1
@@ -144,7 +144,7 @@ run_tests() {
 # Elasticsearch groups first: an H2 group builds Camunda from source, the most
 # expensive step there is.
 mapfile -t groups < <(jq -r '[.[] | "\(.env) \(.mode)"] | unique | sort_by(startswith("h2")) | .[]' <<< "$plan")
-declare -A reproduced_any=() failed_after=() reproduced_set=() missing_base=()
+declare -A reproduced_any=() reproduced_hard=() failed_after=() reproduced_set=() missing_base=()
 for group in "${groups[@]}"; do
   read -r env mode <<< "$group"
   echo "::group::Verify environment ${env} ${mode}"
@@ -177,6 +177,10 @@ for group in "${groups[@]}"; do
     repro=$(jq -c --argjson s "$base" '[.[] | select($s["\(.file)::\(.test_name)"] | . == "failed" or . == "flaky")]' <<< "$tests")
     if [ "$(jq length <<< "$repro")" -gt 0 ]; then
       reproduced_any[$id]=1
+      # A flaky base passed on retry: one green run after the change proves little.
+      if jq -e --argjson s "$base" 'any(.[]; $s["\(.file)::\(.test_name)"] == "failed")' <<< "$tests" >/dev/null; then
+        reproduced_hard[$id]=1
+      fi
       reproduced_set[$id]="${reproduced_set[$id]:-}$(jq -r '.[] | "\(.file) › \(.test_name)"' <<< "$repro")"$'\n'
     fi
     # The change runs in every environment it names, also where the base was
@@ -221,6 +225,8 @@ for id in "${!checked[@]}"; do
   elif [ -n "${missing_base[$id]:-}" ]; then
     # One environment reproducing does not cover a test another one never ran.
     record "$id" skipped "did not run on the unmodified base: ${missing_base[$id]}"
+  elif [ -n "${reproduced_any[$id]:-}" ] && [ -z "${reproduced_hard[$id]:-}" ]; then
+    record "$id" skipped "only flaky on the unmodified base, so one green run with the change proves little: $(printf '%s' "${reproduced_set[$id]}" | paste -sd ';' -)"
   elif [ -n "${reproduced_any[$id]:-}" ]; then
     record "$id" verified "red on the base, green with the change: $(printf '%s' "${reproduced_set[$id]}" | paste -sd ';' -)"
   else
