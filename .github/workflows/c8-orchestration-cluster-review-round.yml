@@ -507,7 +507,7 @@ jobs:
               fi
             done
           done
-          added=$(grep -E '^\+' "$patch" | grep -vE '^\+\+\+ ' || true)
+          added=$(awk '/^diff --git /{h=0} /^@@ /{h=1; next} h && /^\+/' "$patch")
           # Any modifier chain: test.only, describe.parallel.skip, ... test.fail()
           # and the testInfo forms hide a failure or skip the test from its body,
           # and the round runs no test that would notice.

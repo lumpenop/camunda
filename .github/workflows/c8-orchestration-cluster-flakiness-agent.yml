@@ -493,7 +493,7 @@ jobs:
               fi
             done
           done
-          added=$(grep -E '^\+' "$patch" | grep -vE '^\+\+\+ ' || true)
+          added=$(awk '/^diff --git /{h=0} /^@@ /{h=1; next} h && /^\+/' "$patch")
           # Any modifier chain: test.only, test.describe.serial.only, describe.parallel.skip, ...
           # test.fail() and the testInfo forms hide a failure or skip from the body.
           if grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.(skip|fixme|only|fail)\b|\b(testInfo|info\(\))\.(skip|fixme|fail)\b' <<< "$added"; then

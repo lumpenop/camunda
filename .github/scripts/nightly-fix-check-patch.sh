@@ -48,7 +48,9 @@ done
 grep -qE '^(new file|new|old) mode 120000' "$patch" && refuse "the change adds a symlink"
 grep -qE '^(GIT binary patch|Binary files .* differ$)' "$patch" && refuse "the change carries a binary file"
 
-added=$(grep -E '^\+' "$patch" | grep -vE '^\+\+\+ ' || true)
+# Added lines are read from the hunks: a header ends at the first @@, so a
+# source line starting with "++ " is not mistaken for a "+++ b/" header.
+added=$(awk '/^diff --git /{h=0} /^@@ /{h=1; next} h && /^\+/' "$patch")
 if grep -qE 'configure\([^)]*retries' <<< "$added" \
    || { grep -qE 'configure\(' <<< "$added" && grep -qE '^\+\s*retries\s*:' <<< "$added"; }; then
   refuse "the change sets Playwright retries"

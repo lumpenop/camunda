@@ -225,7 +225,7 @@ fi
 # reading green or fixed.
 touched='[]'
 if [ "$pushed" = "true" ] && [ -s "$patch" ]; then
-  touched=$(sed -n 's|^+++ b/||p' "$patch" | jq -R . | jq -sc '.')
+  touched=$(awk '/^diff --git /{h=1} /^@@ /{h=0} h && sub(/^\+\+\+ b\//, "")' "$patch" | jq -R . | jq -sc '.')
 fi
 markers=$(jq -c -n --argjson plan "$plan" --argjson meta "$meta" --argjson touched "$touched" \
     --argjson base_inv "$(inventory "$baseline_results")" \
