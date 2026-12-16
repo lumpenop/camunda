@@ -183,6 +183,9 @@ jobs:
         env:
           PREPARE_RESULT: ${{ needs.prepare.result }}
           CELL_COUNT: ${{ needs.prepare.outputs.cell_count }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.prepare.outputs.branch }}
         run: |
           set -euo pipefail
           # cell-result-<cell>.json is uniquely named so its depth inside the
@@ -209,6 +212,14 @@ jobs:
           incomplete=$(jq '[.[] | select(.applicable and (.agent_step != "skipped")
                              and ((.agent_step | IN("failure","cancelled"))
                                   or (.agent_reported != true)))] | length' /tmp/cells.json)
+          # Cells run one after another on one branch, so a later cell's push
+          # can break what an earlier cell measured green. A verdict counts only
+          # if it was measured on the branch tip as it is now.
+          tip=$(gh api "repos/${REPO}/git/ref/heads/${BRANCH}" --jq .object.sha 2>/dev/null || echo "")
+          stale=$(jq --arg tip "$tip" '[.[] | select(.applicable and .measured_sha != $tip)] | length' \
+            /tmp/cells.json)
+          jq --arg tip "$tip" 'map(. + {stale: (.applicable and .measured_sha != $tip)})' /tmp/cells.json \
+            > /tmp/cells.tmp && mv /tmp/cells.tmp /tmp/cells.json
           # A cell that died before its publish job wrote a result is absent from
           # cells.json, so the cells that did report cannot vouch for the PR.
           missing=0
@@ -221,7 +232,7 @@ jobs:
           elif [ "$total" -eq 0 ] && [ "$unsupported" -eq 0 ]; then
             status=not-applicable
           elif [ "$bad" -eq 0 ] && [ "$unsupported" -eq 0 ] && [ "$undelivered" -eq 0 ] \
-               && [ "$incomplete" -eq 0 ]; then
+               && [ "$incomplete" -eq 0 ] && [ "$stale" -eq 0 ]; then
             status=verified
           else
             status=unverified
@@ -234,6 +245,7 @@ jobs:
             echo "unsupported=${unsupported}"
             echo "undelivered=${undelivered}"
             echo "incomplete=${incomplete}"
+            echo "stale=${stale}"
             echo "missing=${missing}"
             echo "prepare=${PREPARE_RESULT}"
           } >> "$GITHUB_OUTPUT"
@@ -286,6 +298,9 @@ jobs:
             jq -r '.[] | select(.push_blocked != true and .push_blocked_reason) |
               "- ⚠️ `\(.cell)`: the agent changed the tests, but the change was not pushed: " +
               "\(.push_blocked_reason)."' /tmp/cells.json
+            jq -r '.[] | select(.stale == true) |
+              "- ⚠️ `\(.cell)`: measured on \(.measured_sha // "an unrecorded commit"), which is no longer " +
+              "the branch tip (a later cell pushed a change) — re-run the verification to confirm it."' /tmp/cells.json
             jq -r '.[] | select(.not_run) |
               "- ⚠️ `\(.cell)`: these un-skipped tests did not run here, so the cell is not green: \(.not_run)."' /tmp/cells.json
             jq -r '[.[] | .reopened[]?] | unique_by(.issue_url)[] |

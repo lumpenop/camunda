@@ -224,6 +224,14 @@ if [ "$run" = "true" ] && [ -s "$patch" ]; then
   fi
 fi
 
+# The commit the cell's verdict is about: the pushed commit (the tree the run
+# on the change measured), else the commit the baseline ran on. Finalize
+# trusts a verdict only while this is still the branch tip.
+measured_sha="$start_sha"
+if [ "$pushed" = "true" ]; then
+  measured_sha=$(git rev-parse HEAD)
+fi
+
 not_run=""
 if [ "$run" = "true" ] && [ "$unknown" != "true" ]; then
   if [ "$pushed" = "true" ]; then not_run=$(not_run_in "$after_measured"); else not_run=$(not_run_in "$baseline_measured"); fi
@@ -350,6 +358,7 @@ jq -n \
   --arg agent_step "$agent_step" --argjson agent_reported "$agent_reported" \
   --arg verdict "$verdict" --argjson pushed "$pushed" --argjson push_blocked "$push_blocked" \
   --arg reason "$reason" --argjson measured "$measured" --argjson reopened "$reopened" \
+  --arg measured_sha "$measured_sha" \
   --argjson after_measured "$after_measured" --arg not_run "$not_run" \
   --argjson meta "$meta" --argjson plan "$plan" --argjson markers "$markers" '
   # Mentions, issue refs and "Fixes <url>" are defused as nightly-fix-publish.sh
@@ -364,6 +373,7 @@ jq -n \
     cell: $cell, category: $category, database: $database,
     tasklist_mode: $tasklist_mode, run_url: $run_url,
     applicable: ($run == "true" or $unknown),
+    measured_sha: (if $measured_sha == "" then null else $measured_sha end),
     baseline: (if $baseline == "" then null else $baseline end),
     after: (if $after == "" then null else $after end),
     agent_step: $agent_step,
