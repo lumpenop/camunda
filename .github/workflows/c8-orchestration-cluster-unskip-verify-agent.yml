@@ -108,6 +108,7 @@ jobs:
         id: ws
         env:
           BRANCH: ${{ inputs.branch }}
+          BASE_REF: ${{ inputs.base_ref }}
         run: |
           set -euo pipefail
           sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/oc-agent
@@ -117,6 +118,22 @@ jobs:
           git -C "$WS_DIR" config core.hooksPath /dev/null
           git -C "$WS_DIR" log --oneline -1
           echo "start_sha=$(git -C "$WS_DIR" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+          # The environment builds the distribution (H2) or runs the compose
+          # file (Elasticsearch) from this checkout, as the runner user, in the
+          # job that later holds the model key. Only code the base branch
+          # already has may run there: the branch may change test code alone.
+          git -C "$WS_DIR" fetch --quiet --no-tags \
+            --shallow-since="$(date -u -d '30 days ago' +%Y-%m-%d)" \
+            origin "+refs/heads/${BASE_REF}:refs/remotes/origin/base" || true
+          trusted=false
+          if mb=$(git -C "$WS_DIR" merge-base HEAD origin/base 2>/dev/null) \
+             && git -C "$WS_DIR" diff --quiet "$mb" HEAD -- . ":(exclude)${SUITE_PATH}" \
+             && git -C "$WS_DIR" diff --quiet "$mb" HEAD -- "${SUITE_PATH}/config" "${SUITE_PATH}/scripts" \
+                  "${SUITE_PATH}/package.json" "${SUITE_PATH}/package-lock.json" "${SUITE_PATH}/.nvmrc"; then
+            trusted=true
+          fi
+          echo "env_trusted=${trusted}" >> "$GITHUB_OUTPUT"
 
           mkdir -p "$OUT"
           cp "$SUITE_PATH/AGENTS.md" "$OUT/agent-manual.md"
@@ -144,7 +161,7 @@ jobs:
 
       - name: Install suite dependencies
         working-directory: ${{ env.SUITE_DIR }}
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # Ask Playwright which of the scope's specs actually run in this
       # dimension: `playwright.config.ts` selects tests/tasklist/v1/** in v1
@@ -226,7 +243,14 @@ jobs:
         env:
           DATABASE: ${{ inputs.database }}
           TASKLIST_MODE: ${{ inputs.tasklist_mode }}
-        run: ./scripts/start-verify-env.sh "$DATABASE" "$TASKLIST_MODE"
+          ENV_TRUSTED: ${{ steps.ws.outputs.env_trusted }}
+        run: |
+          set -euo pipefail
+          if [ "$ENV_TRUSTED" != true ]; then
+            echo "::error::the branch changes files outside the suite's test code, or its merge base with the base branch is not in the last 30 days; not building or starting the environment from it"
+            exit 1
+          fi
+          ./scripts/start-verify-env.sh "$DATABASE" "$TASKLIST_MODE"
 
       # Reproduce gate: run the un-skipped specs untouched. Green here means the
       # closed bug really is fixed and the PR needs no code change at all.
