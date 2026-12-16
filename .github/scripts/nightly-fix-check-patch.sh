@@ -2,10 +2,11 @@
 # Checks one change the OC nightly fix agent or the unskip verify agent wrote
 # (as a patch) before any job with a token or a live environment applies it.
 #
-# Usage: nightly-fix-check-patch.sh <patch> <kind>
+# Usage: nightly-fix-check-patch.sh <patch> <kind> [<fix-meta.json>]
 #   kind: fix  -- may not add test.skip/fixme/only or Playwright retries
 #         skip -- may add test.skip only behind the bug annotation the
-#                 publisher fills in ("// Skipped due to bug #{{BUG:<id>}}: {{BUG_URL:<id>}}")
+#                 publisher fills in ("// Skipped due to bug #{{BUG:<id>}}: {{BUG_URL:<id>}}"),
+#                 and with <fix-meta.json> only on the test that bug names
 #
 # Prints the reason and exits 1 when the patch is refused, exits 0 otherwise.
 # Mirrors the review round's guard in c8-orchestration-cluster-review-round.yml.
@@ -13,6 +14,7 @@ set -uo pipefail
 
 patch="$1"
 kind="$2"
+meta="${3:-}"
 suite="qa/c8-orchestration-cluster-e2e-test-suite"
 
 refuse() {
@@ -68,10 +70,29 @@ case "$kind" in
     # tied to the issue the publisher files.
     annotation='^\+\s*// Skipped due to bug #\{\{BUG:[a-z0-9-]+\}\}: \{\{BUG_URL:[a-z0-9-]+\}\}\s*$'
     prev=""
+    file=""
+    in_hunk=""
     while IFS= read -r line; do
-      if [[ "$line" =~ ^\+ ]] && grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b' <<< "$line"; then
+      case "$line" in
+        "diff --git "*) in_hunk="" ;;
+        "@@ "*) in_hunk=1 ;;
+        "+++ b/"*) [ -n "$in_hunk" ] || file="${line#+++ b/}" ;;
+      esac
+      if [ -n "$in_hunk" ] && [[ "$line" =~ ^\+ ]] && grep -qE '\b(test|it|describe)(\.[A-Za-z]+)*\.skip\b' <<< "$line"; then
         grep -qE "$annotation" <<< "$prev" \
           || refuse "a test.skip is not directly under the bug annotation"
+        grep -qE '\bdescribe\b' <<< "$line" \
+          && refuse "a skip change may skip single tests only, not a describe block"
+        if [ -n "$meta" ]; then
+          bug=$(sed -E 's/.*\{\{BUG:([a-z0-9-]+)\}\}.*/\1/' <<< "$prev")
+          # The bug's test_name is checked against the dispatched failures when
+          # the bug is filed, so a skip on that test skips only a known failure.
+          title=$(jq -r --arg b "$bug" --arg f "${file#"${suite}"/}" \
+            '[(.product_bugs // [])[] | select(.id == $b and .file == $f) | .test_name][0] // empty' "$meta")
+          [ -n "$title" ] || refuse "a test.skip in ${file} is not in the file bug ${bug} names"
+          grep -qF -e "'${title}'" -e "\"${title}\"" -e "\`${title}\`" <<< "$line" \
+            || refuse "a test.skip in ${file} does not declare the test bug ${bug} names"
+        fi
       fi
       prev="$line"
     done < "$patch"
@@ -105,7 +126,7 @@ case "$kind" in
         fi
       done
       [ -n "$found" ] || refuse "a skip change removes a line that is not replaced by its test.skip: ${line:0:120}"
-    done < <(grep -E '^-' "$patch" | grep -vE '^--- (a/|/dev/null)' | sed -E 's/^-//')
+    done < <(awk '/^diff --git /{h=0} /^@@ /{h=1; next} h && /^-/' "$patch" | sed -E 's/^-//')
     [ "${#unskipped[@]}" -eq 0 ] \
       || refuse "a test.skip line does not replace an existing test declaration"
     ;;
