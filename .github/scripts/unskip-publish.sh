@@ -67,8 +67,9 @@ report_ok() {
 
 # Outcome of each test the PR un-skipped in one report. A scope test name can be
 # a describe title, so it matches a spec's own title or any of its suites'.
+# An incomplete report measures nothing, so its red tests reopen no bug.
 measure() {
-  if ! [ -f "$1" ] || ! jq -e '.suites' "$1" >/dev/null 2>&1; then
+  if ! report_ok "$1"; then
     echo '[]'
     return
   fi
