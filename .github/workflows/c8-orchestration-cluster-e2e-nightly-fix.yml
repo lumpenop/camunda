@@ -1277,25 +1277,24 @@ jobs:
             echo "PR #${pr_num}: verify=${verify}"
             case "$verify" in
               verified)
-                # Stays a draft: a person reviews the diff before it is ready.
                 gh pr edit "$pr_num" --repo "$REPO" --add-label "verified" --remove-label "unverified" 2>/dev/null || true
                 ;;
               unverified)
                 gh pr edit "$pr_num" --repo "$REPO" --add-label "unverified" --remove-label "verified" 2>/dev/null || true
-                gh pr ready "$pr_num" --repo "$REPO" --undo 2>/dev/null || true
                 ;;
               partial)
                 # Each change passed alone on the clean base, but the PR's
-                # changes were not run together. Keep its labels and draft
-                # state as they were.
+                # changes were not run together. Keep its labels as they were.
                 ;;
               *)
-                # not-reproduced / skipped: leave the draft/ready state alone,
-                # just make sure no stale verified/unverified label lingers
-                # from a previous run of the same PR.
+                # not-reproduced / skipped: make sure no stale verified or
+                # unverified label lingers from a previous run of the same PR.
                 gh pr edit "$pr_num" --repo "$REPO" --remove-label "verified" --remove-label "unverified" 2>/dev/null || true
                 ;;
             esac
+            # The review round marks the PR ready so Copilot reviews it; it
+            # goes back to draft until a person has read the diff.
+            gh pr ready "$pr_num" --repo "$REPO" --undo 2>/dev/null || true
           done
 
       - name: Write job summary

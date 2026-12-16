@@ -68,8 +68,8 @@ env:
   TEST_OWNER: '@camunda/test-automation-team'
 
 jobs:
-  # The fix PR is opened ready for review, so Copilot reviews it within a couple
-  # of minutes -- comfortably inside the run we are already paying for. This job
+  # The fix PR opens as a draft; the step below marks it ready and requests
+  # Copilot, so Copilot reviews it within a couple of minutes -- comfortably inside the run we are already paying for. This job
   # answers that review in the same run, so a person opening the PR finds every
   # Copilot thread already handled. One round only: the human reviewer's own
   # review decides the next cycle, and the point is to make it cheap, not to
@@ -146,10 +146,11 @@ jobs:
 
           [[ "$pr_num" =~ ^[0-9]+$ ]] || { echo "::warning::could not read a PR number from '${PR_URL}'."; pr_num=""; finish; }
 
-          # The PR is opened ready for review, but a draft here would skip the
-          # review in silence -- the whole failure mode this job exists to close.
+          # The PR opens as a draft, and Copilot skips a draft in silence --
+          # the whole failure mode this job exists to close. The nightly fix
+          # workflow returns it to draft after this round.
           if [ "$(gh pr view "$pr_num" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
-            echo "::warning::PR #${pr_num} is a draft; marking it ready so Copilot reviews it."
+            echo "PR #${pr_num} is a draft; marking it ready so Copilot reviews it."
             gh pr ready "$pr_num" --repo "$REPO" 2>/dev/null || true
           fi
 

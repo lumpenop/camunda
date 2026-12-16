@@ -966,8 +966,10 @@ open PR may already address a failure you were dispatched for. The workflow
 adds your fix changes to that PR; do not repeat what it already contains.
 
 The workflow puts every fix change into one PR for the night (or the open
-one), and every skip change into one skip PR. Both are opened ready for
-review, because Copilot's automatic review never fires on a draft.
+one), and every skip change into one skip PR. Both open as drafts. The
+Copilot review round marks the PR ready so Copilot reviews it, then the
+workflow returns it to draft: a person reads the diff, starts the on-demand
+suite run on the branch, and only then takes it out of draft.
 
 ### Live Docker Verify
 
@@ -979,12 +981,16 @@ database), runs the change's tests on the unmodified base, applies the
 change, and runs them again. One attempt, no refinement loop:
 
 - red on the base, green with the change → `verified`, labelled so;
-- red on the base, still red or flaky with the change → `unverified`: the PR
-  is labelled and demoted to draft after the Copilot review round;
+- red on the base, still red or flaky with the change → `unverified`,
+  labelled so;
+- only flaky on the base, green with the change → `skipped`: one green run
+  proves little, so it is published without a verification label;
 - green on the base → `not-reproduced`: the change is **not published**
   (a flake, or already fixed);
-- nothing could be run (the change names no dispatched test, the environment
-  did not start) → `skipped`, published without a verification label.
+- the change names no dispatched test → `rejected`: **not published**;
+- the environment did not start → `skipped`, published without a
+  verification label;
+- verify left no verdict at all (it crashed) → **not published**.
 
 So name every test a change fixes, exactly as `/tmp/test_specs.json` spells
 it, and make each change stand on its own against the starting commit. Skip
