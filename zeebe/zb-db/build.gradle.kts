@@ -22,3 +22,7 @@ dependencies {
 }
 
 description = "Zeebe DB"
+
+// ZeebeRocksDbPreviousMinorIT needs the previous minor's classpath. Only
+// src/previous-minor/check.sh runs it, also in CI.
+tasks.named<Test>("it") { exclude("**/ZeebeRocksDbPreviousMinorIT.class") }
