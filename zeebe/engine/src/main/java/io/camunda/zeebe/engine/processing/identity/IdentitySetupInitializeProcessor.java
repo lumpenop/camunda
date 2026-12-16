@@ -8,9 +8,12 @@
 package io.camunda.zeebe.engine.processing.identity;
 
 import io.camunda.zeebe.engine.processing.ExcludeAuthorizationCheck;
+import io.camunda.zeebe.engine.processing.policy.PolicyUpdateBehavior;
 import io.camunda.zeebe.engine.processing.streamprocessor.TypedRecordProcessor;
 import io.camunda.zeebe.engine.processing.streamprocessor.writers.StateWriter;
 import io.camunda.zeebe.engine.processing.streamprocessor.writers.TypedCommandWriter;
+import io.camunda.zeebe.engine.processing.streamprocessor.writers.TypedRejectionWriter;
+import io.camunda.zeebe.engine.processing.streamprocessor.writers.TypedResponseWriter;
 import io.camunda.zeebe.engine.processing.streamprocessor.writers.Writers;
 import io.camunda.zeebe.protocol.impl.record.value.authorization.IdentitySetupRecord;
 import io.camunda.zeebe.protocol.impl.record.value.tenant.TenantRecord;
@@ -38,15 +41,32 @@ public final class IdentitySetupInitializeProcessor
   private final KeyGenerator keyGenerator;
   private final TypedCommandWriter commandWriter;
   private final StateWriter stateWriter;
+  private final TypedRejectionWriter rejectionWriter;
+  private final TypedResponseWriter responseWriter;
+  private final PolicyUpdateBehavior policyUpdateBehavior;
 
-  public IdentitySetupInitializeProcessor(final Writers writers, final KeyGenerator keyGenerator) {
+  public IdentitySetupInitializeProcessor(
+      final Writers writers,
+      final KeyGenerator keyGenerator,
+      final PolicyUpdateBehavior policyUpdateBehavior) {
     this.keyGenerator = keyGenerator;
     commandWriter = writers.command();
     stateWriter = writers.state();
+    rejectionWriter = writers.rejection();
+    responseWriter = writers.response();
+    this.policyUpdateBehavior = policyUpdateBehavior;
   }
 
   @Override
   public void processRecord(final TypedRecord<IdentitySetupRecord> command) {
+    final var notFromHub = policyUpdateBehavior.checkWrittenByHub(command);
+    if (notFromHub.isPresent()) {
+      final var rejection = notFromHub.get();
+      rejectionWriter.appendRejection(command, rejection.type(), rejection.reason());
+      responseWriter.writeRejectedResponseOnCommand(command, rejection.type(), rejection.reason());
+      return;
+    }
+
     final var initializationKey = keyGenerator.nextKey();
     final var setupRecord = command.getValue();
 

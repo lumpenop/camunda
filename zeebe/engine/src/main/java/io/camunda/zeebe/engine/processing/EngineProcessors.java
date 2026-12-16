@@ -550,7 +550,7 @@ public final class EngineProcessors {
         policyUpdateBehavior);
 
     IdentitySetupProcessors.addIdentitySetupProcessors(
-        keyGenerator, typedRecordProcessors, writers, securityConfig, config);
+        keyGenerator, typedRecordProcessors, writers, securityConfig, config, policyUpdateBehavior);
 
     PolicyUpdateProcessors.addPolicyUpdateProcessors(
         typedRecordProcessors,
