@@ -111,7 +111,7 @@ test('should redirect to the referrer page', async ({network, page, loginPage}) 
 	await expect(page).toHaveURL('/operate/processes?active=true');
 });
 
-test('should show an error for wrong credentials submitted with the keyboard', async ({network, page, loginPage}) => {
+test('should submit prefilled credentials without changing focus', async ({network, page, loginPage}) => {
 	network.use(
 		mockCurrentUserEndpoint({
 			successResponse: new HttpResponse(null, {status: 401}),
@@ -126,9 +126,10 @@ test('should show an error for wrong credentials submitted with the keyboard', a
 	await expect(loginPage.usernameInput).toBeFocused();
 	await expect(loginPage.errorMessage).toHaveCount(0);
 
-	await page.keyboard.type('demo');
-	await page.keyboard.press('Tab');
-	await page.keyboard.type('wrong-password');
+	await loginPage.simulateAutofill('demo', 'wrong-password');
+	await expect(loginPage.usernameInput).toHaveValue('demo');
+	await expect(loginPage.passwordInput).toHaveValue('wrong-password');
+	await expect(loginPage.usernameInput).toBeFocused();
 	await page.keyboard.press('Enter');
 
 	await expect(loginPage.errorMessage).toContainText(/username and password do not match/i);

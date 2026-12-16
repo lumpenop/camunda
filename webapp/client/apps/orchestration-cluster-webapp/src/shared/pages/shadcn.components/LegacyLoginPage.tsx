@@ -150,7 +150,16 @@ const LegacyLoginPage: React.FC<Props> = ({title}) => {
 											);
 										}}
 									</Field>
-									<Button type="submit" size="lg" loading={submitting} className="mt-2 w-full">
+									<Button
+										type="submit"
+										size="lg"
+										loading={submitting}
+										className="mt-2 w-full"
+										onMouseDown={(event) => {
+											// Avoid moving the button on blur before its first click submits the form.
+											event.preventDefault();
+										}}
+									>
 										{submitting ? t('loginLoggingInMessage') : t('loginButtonLabel')}
 									</Button>
 									<Disclaimer />

@@ -34,6 +34,17 @@ describe('<LegacyLoginPage />', () => {
 		vi.useRealTimers();
 	});
 
+	it('should show username validation when leaving the initially focused field', async () => {
+		const screen = await renderWithRouter(TestLoginPage, {path: '/operate/login'});
+		const usernameField = screen.getByLabelText(/username/i);
+
+		await expect.element(usernameField).toHaveFocus();
+		await userEvent.tab();
+
+		await expect.element(usernameField).toHaveAccessibleDescription(/username is required/i);
+		await expect.element(usernameField).toBeInvalid();
+	});
+
 	it('should not allow the form to be submitted with empty fields', async () => {
 		const screen = await renderWithRouter(TestLoginPage, {path: '/operate/login'});
 
