@@ -45,7 +45,21 @@ CHECKS = [
     (re.compile(r"\{[^{}]*\b(?:skip|fixme|only|fail)\b[^{}]*\}\s*=\s*\(?\s*(?:"
                 + NAMES + r"|testInfo)\b"),
      "the change destructures a test modifier"),
+    (re.compile(r"\.(?:fixme|only)\b"),
+     "the change adds .fixme or .only"),
+    (re.compile(r"\bconfigure\s*\("),
+     "the change adds a configure() call"),
+    (re.compile(r"\b(?:Reflect|Proxy)\b|\b(?:eval|Function)\s*\("),
+     "the change uses reflection or eval, which can reach a test modifier"),
+    (re.compile(r"\[\s*(?:" + NAMES + r"|testInfo)\s*[\],]|,\s*(?:"
+                + NAMES + r"|testInfo)\s*\]"),
+     "the change puts a test object in an array"),
 ]
+ANY_SKIP = re.compile(r"\.skip\b")
+# job.fail() is the Zeebe job API; .fail on anything else may be a test modifier.
+FAIL = re.compile(r"\.\s*fail\b")
+JOB_BEFORE = re.compile(r"(?<![\w$.])job\s*$")
+
 CONFIGURE = re.compile(r"\bconfigure\s*\(")
 # A key named retries: bare, quoted, or a literal computed key, which
 # normalise() has already turned into ".retries" after "{" or ",".
@@ -147,6 +161,13 @@ def main():
                 if pattern.search(text):
                     print(reason)
                     sys.exit(1)
+            for m in FAIL.finditer(text):
+                if not JOB_BEFORE.search(text[:m.start()]):
+                    print("the change adds .fail on an object other than a Zeebe job")
+                    sys.exit(1)
+            if len(ANY_SKIP.findall(text)) != len(LINE_SKIP.findall(text)):
+                print("the change adds .skip on an object other than test")
+                sys.exit(1)
             if CONFIGURE.search(text):
                 configure_files.add(path)
             if RETRIES.search(text):
