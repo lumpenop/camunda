@@ -218,6 +218,41 @@ fi
 # A green change that could not be pushed still reads "fixed": finalize reports
 # it as undelivered rather than verified.
 
+# The agent's word on a manual marker is not evidence: a marker counts as
+# re-enabled only when the pushed change touches its file, the run on that
+# change is green, and a test of that file ran that the baseline did not run.
+# Anything else is unresolved, and an unresolved marker keeps the cell from
+# reading green or fixed.
+touched='[]'
+if [ "$pushed" = "true" ] && [ -s "$patch" ]; then
+  touched=$(sed -n 's|^+++ b/||p' "$patch" | jq -R . | jq -sc '.')
+fi
+markers=$(jq -c -n --argjson plan "$plan" --argjson meta "$meta" --argjson touched "$touched" \
+    --argjson base_inv "$(inventory "$baseline_results")" \
+    --argjson after_inv "$(inventory "$after_results")" \
+    --arg pushed "$pushed" --arg after "$after" '
+  def same($a; $b): ($a | endswith($b)) or ($b | endswith($a));
+  [($after_inv - $base_inv)[] | split(" › ")[0]] as $newly_run
+  | [($plan.manual_markers // [])[] | select(type == "object") as $m
+     | ([($meta.manual_markers // [])[]? | select(type == "object")
+         | select(.path == $m.path and ((.line | tonumber?) // -1) == (($m.line | tonumber?) // -2))]
+        | first) as $r
+     | ($r.outcome // "not-reported" | tostring) as $claimed
+     | (($claimed | IN("unskipped-green", "unskipped-fixed"))
+        and $pushed == "true" and $after == "green"
+        and any($touched[]; same(.; $m.path | tostring))
+        and any($newly_run[]; same(.; $m.path | tostring))) as $confirmed
+     | {path: ($m.path | tostring), line: (($m.line | tonumber?) // 0),
+        outcome: (if $confirmed then $claimed
+                  elif ($claimed | IN("unskipped-green", "unskipped-fixed")) then "unconfirmed"
+                  else $claimed end),
+        resolved: $confirmed, note: ($r.note // "")}]')
+if [ "$(jq '[.[] | select(.resolved | not)] | length' <<< "$markers")" -gt 0 ]; then
+  case "$verdict" in
+    green|fixed) verdict="partial" ;;
+  esac
+fi
+
 # The per-test outcomes, and the bugs reopened from them, describe what the
 # branch now holds: the change when it was pushed, else the baseline.
 measured="$baseline_measured"
@@ -283,7 +318,7 @@ jq -n \
   --arg verdict "$verdict" --argjson pushed "$pushed" --argjson push_blocked "$push_blocked" \
   --arg reason "$reason" --argjson measured "$measured" --argjson reopened "$reopened" \
   --argjson after_measured "$after_measured" --arg not_run "$not_run" \
-  --argjson meta "$meta" --argjson plan "$plan" '
+  --argjson meta "$meta" --argjson plan "$plan" --argjson markers "$markers" '
   def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub("@"; "@\u200b") | .[0:300];
   def note($m; $f; $n): [($m.tests // [])[]? | select(type == "object" and .file == $f and .test_name == $n)
                          | .note // empty | select(. != "") | clean] | first // "";
@@ -309,9 +344,8 @@ jq -n \
                note: note($meta; .file; .test_name)}],
     tests_after: [$after_measured[] | {file, test_name, state}],
     not_run: (if $not_run == "" then null else ($not_run | clean) end),
-    manual_markers: [($meta.manual_markers // [])[]? | select(type == "object")
-                     | {path: (.path | clean), line: ((.line | tonumber?) // 0),
-                        outcome: (.outcome | clean), note: (.note // "" | clean)}],
+    manual_markers: [$markers[] | {path: (.path | clean), line, resolved,
+                                    outcome: (.outcome | clean), note: (.note | clean)}],
     meta: {root_cause: ($meta.root_cause // "" | clean), note: ($meta.note // "" | clean)},
     plan: {spec_paths: ($plan.spec_paths // []),
            unskipped_tests: ($plan.unskipped_tests // []),

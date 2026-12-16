@@ -269,6 +269,11 @@ if [ "${#fix_ids[@]}" -gt 0 ]; then
         [.[$ids[]].verify // "skipped"] as $v
         | if any($v[]; . == "unverified") then "unverified"
           elif all($v[]; . == "verified") then "verified" else "skipped" end' "$verify")
+      # Verify ran each change on the clean base, not on top of the changes a
+      # reused PR already carries, so it says nothing about the combined tree.
+      if [ "$reused" = true ] && [ "$pr_verify" = verified ]; then
+        pr_verify=partial
+      fi
       { for id in "${applied[@]}"; do change_md "$id"; done; } > "${work}/changes.md"
       if [ "$reused" = true ]; then
         number="$REUSE_PR"

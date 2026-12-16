@@ -1509,6 +1509,9 @@ still broken — the evidence goes in `note`).
 
 `manual_markers[].outcome` — one per entry in `cell_plan.manual_markers`:
 `unskipped-green`, `unskipped-fixed`, `left-as-is`, or `product-bug`.
+The workflow counts a marker as re-enabled only when your change touches its file and a
+test of that file runs green on the change that did not run before it; otherwise the cell
+reads `partial`, whatever you report.
 
 `product_bugs` uses the same object shape as the Nightly Fix Agent's manifest
 (`repo`, `component`, `root_cause`, `suspect_commit`), for the human reading the PR;
