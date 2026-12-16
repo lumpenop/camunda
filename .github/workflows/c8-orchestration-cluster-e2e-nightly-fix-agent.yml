@@ -410,6 +410,11 @@ jobs:
           BASE_SHA: ${{ inputs.base_sha }}
         run: |
           set -uo pipefail
+          # Git's warnings can quote agent-written text (an invalid name in a
+          # .gitattributes, say), and this log is public and runs before the
+          # credential scan: stderr goes to a private runner file never uploaded.
+          (umask 077 && : >> "$RUNNER_TEMP/export-stderr.log")
+          exec 2>>"$RUNNER_TEMP/export-stderr.log"
           out="$RUNNER_TEMP/agent-output"
           mkdir -p "$out/changes"
           jq -e 'type == "object"' /tmp/fix-meta.json >/dev/null 2>&1 || echo '{}' > /tmp/fix-meta.json

@@ -379,6 +379,11 @@ jobs:
           START_SHA: ${{ steps.ws.outputs.start_sha }}
         run: |
           set -euo pipefail
+          # Git's warnings can quote agent-written text (an invalid name in a
+          # .gitattributes, say), and this log is public and runs before the
+          # credential scan: stderr goes to a private runner file never uploaded.
+          (umask 077 && : >> "$RUNNER_TEMP/export-stderr.log")
+          exec 2>>"$RUNNER_TEMP/export-stderr.log"
           git -C "$WS_DIR" add -A
           git -C "$WS_DIR" diff --cached --no-ext-diff --no-textconv "$START_SHA" > /tmp/flaky-fix.patch
           if [[ -s /tmp/flaky-fix.patch ]]; then
