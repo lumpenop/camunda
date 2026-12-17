@@ -78,9 +78,27 @@ def test_bringing_back_a_commented_out_test_resolves_its_marker(tmp_path):
 
 
 def test_one_newly_run_test_resolves_one_marker_only(tmp_path):
-    result = confirm(tmp_path, [11, 12], [11, 12], CONDITIONAL,
+    change = patch("@@ -10,6 +10,4 @@\n test('m', async () => {\n   await a();\n"
+                   "-  test.skip(flag, 'bug');\n-  test.fixme(other, 'bug');\n   await b();\n });\n")
+    result = confirm(tmp_path, [12, 13], [12, 13], change,
                      report(("m", 10, "skipped")), report(("m", 10, "expected")))
     assert [m["resolved"] for m in result] == [True, False]
+
+
+def test_a_marker_below_the_unskipped_test_is_not_resolved_by_it(tmp_path):
+    # Test 'm' is unskipped; the marker at line 30 is a second test, still commented out.
+    result = confirm(tmp_path, [30], [30], CONDITIONAL,
+                     report(("m", 10, "skipped")), report(("m", 10, "expected")))
+    assert result[0]["resolved"] is False
+    assert result[0]["outcome"] == "unconfirmed"
+
+
+def test_removing_a_commented_out_skip_line_does_not_resolve_the_test_above(tmp_path):
+    change = patch("@@ -10,5 +10,4 @@\n test('m', async () => {\n   await a();\n"
+                   "-  // test.skip(flag, 'bug');\n   await b();\n });\n")
+    result = confirm(tmp_path, [12], [12], change,
+                     report(("m", 10, "skipped")), report(("m", 10, "expected")))
+    assert result[0]["resolved"] is False
 
 
 def test_a_marker_moved_by_an_earlier_hunk_still_finds_its_test(tmp_path):

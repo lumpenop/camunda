@@ -9,8 +9,9 @@ the plan. The agent's word on a marker is not evidence: a marker it reports as
 unskipped is resolved only when the change was pushed, the run on it is green,
 the change touches the marker's file and a test newly run on the change is the
 marker's own test. That test is either
-  - the one whose declaration holds the marker's line, as moved by the patch,
-    when the baseline already listed it as skipped (a conditional skip in it), or
+  - the nearest one declared above the marker, as moved by the patch, when the
+    baseline already listed it and the patch removes the marker's own line, a
+    live (not commented-out) skip or fixme call, or
   - one declared in a hunk that changes the marker's line, whose title the hunk
     removed (a commented-out test brought back).
 Each newly run test resolves at most one marker, and a new test resolves none.
@@ -22,6 +23,7 @@ import sys
 
 CLAIMS = ("unskipped-green", "unskipped-fixed")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+LIVE_SKIP = re.compile(r"^\s*(?!//|/\*|\*)\S.*\.\s*(?:skip|fixme)\s*\(")
 
 
 def same(a, b):
@@ -61,7 +63,7 @@ def specs(results):
 
 def hunks(patch_text):
     """Per file of the patch, its hunks: old start and length, new start and
-    length, and the text of the lines it removes."""
+    length, and the lines it removes, by their old line number."""
     files, path, current = {}, None, None
     for line in patch_text.split("\n"):
         if line.startswith("diff --git "):
@@ -73,10 +75,15 @@ def hunks(patch_text):
             m = HUNK.match(line)
             if m:
                 a, b, c, d = (int(g) if g is not None else 1 for g in m.groups())
-                current = {"old": (a, b), "new": (c, d), "removed": []}
+                current = {"old": (a, b), "new": (c, d), "removed": [], "removed_at": {}}
                 files[path].append(current)
+                old_line = a
             elif current is not None and line.startswith("-"):
                 current["removed"].append(line[1:])
+                current["removed_at"][old_line] = line[1:]
+                old_line += 1
+            elif current is not None and line.startswith(" "):
+                old_line += 1
     return files
 
 
@@ -132,7 +139,10 @@ def main():
             before = [s for s in in_file if 0 <= s["line"] <= moved]
             owner = max(before, key=lambda s: s["line"]) if before else None
             candidates = []
-            if owner and owner["key"] in listed_before:
+            # Only a removed skip on the marker's own line ties it to the test above:
+            # a marker past that test's body belongs to some other declaration.
+            skip_removed = any(LIVE_SKIP.match(h["removed_at"].get(line, "")) for h in touching)
+            if owner and owner["key"] in listed_before and skip_removed:
                 candidates.append(owner)
             for h in touching:
                 c, d = h["new"]
