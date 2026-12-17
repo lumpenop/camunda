@@ -136,6 +136,11 @@ jobs:
             trusted=true
           fi
           echo "env_trusted=${trusted}" >> "$GITHUB_OUTPUT"
+          # Fail before the install steps: npm ci and npx run the branch's packages.
+          if [ "$trusted" != true ]; then
+            echo "::error::the branch changes files outside the suite's test sources, or its merge base with the base branch is not in the last 30 days; not running its code in this job"
+            exit 1
+          fi
 
           mkdir -p "$OUT"
           cp "$SUITE_PATH/AGENTS.md" "$OUT/agent-manual.md"
@@ -245,13 +250,8 @@ jobs:
         env:
           DATABASE: ${{ inputs.database }}
           TASKLIST_MODE: ${{ inputs.tasklist_mode }}
-          ENV_TRUSTED: ${{ steps.ws.outputs.env_trusted }}
         run: |
           set -euo pipefail
-          if [ "$ENV_TRUSTED" != true ]; then
-            echo "::error::the branch changes files outside the suite's test sources, or its merge base with the base branch is not in the last 30 days; not running its code in this job"
-            exit 1
-          fi
           ./scripts/start-verify-env.sh "$DATABASE" "$TASKLIST_MODE"
 
       # Reproduce gate: run the un-skipped specs untouched. Green here means the
