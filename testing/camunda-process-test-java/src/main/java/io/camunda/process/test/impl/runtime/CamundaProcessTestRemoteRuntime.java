@@ -164,9 +164,10 @@ public class CamundaProcessTestRemoteRuntime implements CamundaProcessTestRuntim
 
     final String clientPhysicalTenantId =
         getClientConfiguration(clientBuilderFactory).getPhysicalTenantId();
-    if (clientPhysicalTenantId != null
-        && !clientPhysicalTenantId.trim().isEmpty()
-        && !clientPhysicalTenantId.equals(physicalTenantId)) {
+    // A blank value of the client is a mismatch as well, not an unset one. The client applies it
+    // again when it is built, e.g. from an empty CAMUNDA_PHYSICAL_TENANT_ID, which would send its
+    // requests to another physical tenant than the one that is purged.
+    if (clientPhysicalTenantId != null && !clientPhysicalTenantId.equals(physicalTenantId)) {
       throw new IllegalStateException(
           String.format(
               "The physical tenant of the remote runtime ('%s') doesn't match the physical tenant "

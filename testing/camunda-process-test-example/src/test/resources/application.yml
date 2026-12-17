@@ -2,7 +2,14 @@ camunda:
   process-test:
     # Default: use a shared runtime for fast test execution
     # Override to per test class to use a different configuration
-    runtime-mode: shared
+    runtime-mode: remote
+    data-deletion-mode: cluster_purge
+    remote:
+      physical-tenant-id: cpt
+      runtime-connection-timeout: PT10S
+  client:
+    prefer-rest-over-grpc: false
+    physical-tenant-id:
 
 logging:
   level:

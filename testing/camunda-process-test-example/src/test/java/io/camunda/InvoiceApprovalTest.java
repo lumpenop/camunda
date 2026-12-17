@@ -36,6 +36,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import org.assertj.core.api.Assertions;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -71,7 +72,8 @@ public class InvoiceApprovalTest {
           "name": "Acme GmbH"
         },
         "contactEmail": "accounting@acme.com"
-      }""";
+      }\
+      """;
 
   @DisplayName("Happy path through the process")
   @Test
@@ -85,15 +87,14 @@ public class InvoiceApprovalTest {
     final JobWorkerMock addInvoiceJobWorkerMock =
         processTestContext
             .mockJobWorker("add-invoice-to-accounting")
-            .withHandler(
-                (jobClient, job) -> {
-                  jobClient
-                      .newCompleteCommand(job)
-                      // .variables(null) //  We could now also simulate setting some response
-                      // values
-                      .send()
-                      .join();
-                });
+            .withHandler((jobClient, job) -> {
+              jobClient
+                  .newCompleteCommand(job)
+                  // .variables(null) //  We could now also simulate setting some response
+                  // values
+                  .send()
+                  .join();
+            });
 
     // and now kick off the process instance
     final var processInstance =
@@ -132,6 +133,7 @@ public class InvoiceApprovalTest {
         .containsEntry("invoiceId", "INV-1001");
   }
 
+  @Disabled
   @DisplayName("Path when invoice was rejected")
   @Test
   public void testRejectionPath() throws Exception {

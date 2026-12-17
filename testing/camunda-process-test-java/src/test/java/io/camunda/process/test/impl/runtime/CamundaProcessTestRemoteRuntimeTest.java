@@ -227,6 +227,28 @@ public class CamundaProcessTestRemoteRuntimeTest {
         .hasMessageContaining("clienttenant");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"", " "})
+  void shouldFailIfClientPhysicalTenantIsBlank(final String clientPhysicalTenantId) {
+    // given a blank physical tenant of the client, e.g. from an empty environment variable. The
+    // client applies it again when it is built, so it would not use the physical tenant of the
+    // runtime.
+    final CamundaClientBuilderFactory clientBuilderFactory =
+        () -> CamundaClient.newClientBuilder().physicalTenantId(clientPhysicalTenantId);
+
+    final CamundaProcessTestRuntimeBuilderImpl builder =
+        CamundaProcessTestContainerRuntime.newBuilder()
+            .withRuntimeMode(CamundaProcessTestRuntimeMode.REMOTE)
+            .withCamundaClientBuilderFactory(clientBuilderFactory)
+            .withRemotePhysicalTenantId("remotetenant");
+
+    // when/then
+    assertThatThrownBy(builder::build)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("'remotetenant'")
+        .hasMessageContaining("'" + clientPhysicalTenantId + "'");
+  }
+
   @Test
   void shouldKeepClientPhysicalTenantIfRemotePhysicalTenantIsNotSet() {
     // given
