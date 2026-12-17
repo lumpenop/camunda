@@ -211,8 +211,8 @@ jobs:
               2>"$RUNNER_TEMP/pw-list.err" || true
             if ! python3 -c 'import sys,json; json.load(open(sys.argv[1]))' "$RUNNER_TEMP/pw-list.json" 2>/dev/null \
                && ! grep -q '^{' "$RUNNER_TEMP/pw-list.json" 2>/dev/null; then
+              # Its stderr comes from code the earlier cells pushed: it stays on the runner.
               echo "::warning::playwright --list produced no usable report; skipping the prune step"
-              tail -20 "$RUNNER_TEMP/pw-list.err" || true
               rm -f "$RUNNER_TEMP/pw-list.json"
             fi
           fi
