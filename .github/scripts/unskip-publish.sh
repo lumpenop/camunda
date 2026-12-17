@@ -254,43 +254,12 @@ fi
 # A green change that could not be pushed still reads "fixed": finalize reports
 # it as undelivered rather than verified.
 
-# The agent's word on a manual marker is not evidence: a marker counts as
-# re-enabled only when the pushed change touches its file, the run on that
-# change is green, and the file has at least as many newly run tests as markers
-# claimed fixed, so one re-enabled test cannot resolve two markers. Anything
-# else is unresolved, and an unresolved marker keeps the cell from reading green
-# or fixed.
-touched='[]'
-if [ "$pushed" = "true" ] && [ -s "$patch" ]; then
-  touched=$(awk '/^diff --git /{h=1} /^@@ /{h=0} h && sub(/^\+\+\+ b\//, "")' "$patch" | jq -R . | jq -sc '.')
-fi
-markers=$(jq -c -n --argjson plan "$plan" --argjson meta "$meta" --argjson touched "$touched" \
-    --argjson base_inv "$(inventory "$baseline_results")" \
-    --argjson after_inv "$(inventory "$after_results")" \
-    --arg pushed "$pushed" --arg after "$after" '
-  def same($a; $b): ($a | endswith($b)) or ($b | endswith($a));
-  [($after_inv - $base_inv)[] | sub(" \\[[^\\]]*\\]$"; "")] | unique
-  | map(split(" › ")[0]) as $newly_run
-  | [($plan.manual_markers // [])[] | select(type == "object") as $m
-     | ([($meta.manual_markers // [])[]? | select(type == "object")
-         | select(.path == $m.path and ((.line | tonumber?) // -1) == (($m.line | tonumber?) // -2))]
-        | first) as $r
-     | ($r.outcome // "not-reported" | tostring) as $claimed
-     | {path: ($m.path | tostring), line: (($m.line | tonumber?) // 0), claimed: $claimed,
-        note: ($r.note // ""),
-        eligible: (($claimed | IN("unskipped-green", "unskipped-fixed"))
-                   and $pushed == "true" and $after == "green"
-                   and any($touched[]; same(.; $m.path | tostring)))}]
-  | . as $all
-  | [.[] | . as $m
-     | ([$all[] | select(.eligible and .path == $m.path)] | length) as $claims
-     | ([$newly_run[] | select(same(.; $m.path))] | length) as $tests
-     | ($m.eligible and $tests >= $claims) as $confirmed
-     | {path, line,
-        outcome: (if $confirmed then $m.claimed
-                  elif ($m.claimed | IN("unskipped-green", "unskipped-fixed")) then "unconfirmed"
-                  else $m.claimed end),
-        resolved: $confirmed, note}]')
+# The agent's word on a manual marker is not evidence: unskip-confirm-markers
+# resolves a marker only when a test newly run on the pushed, green change is
+# that marker's own test, not merely some new test in its file. An unresolved
+# marker keeps the cell from reading green or fixed.
+markers=$(python3 -I "$scripts/unskip-confirm-markers.py" "$plan" "$meta" "$patch" \
+  "$baseline_results" "$after_results" "$pushed" "$after")
 if [ "$(jq '[.[] | select(.resolved | not)] | length' <<< "$markers")" -gt 0 ]; then
   case "$verdict" in
     green|fixed) verdict="partial" ;;
