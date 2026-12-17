@@ -476,6 +476,8 @@ public final class RaftClusterContext implements RaftCluster, AutoCloseable {
     }
     if (configuration == null || configuration.index() < storedConfiguration.index()) {
       updateConfiguration(storedConfiguration);
+      // the stored configuration is committed, so the members it removed are gone
+      pruneMembersNotInConfiguration();
     } else if (configuration.index() > storedConfiguration.index()) {
       revertConfiguration(storedConfiguration);
     }
@@ -662,6 +664,9 @@ public final class RaftClusterContext implements RaftCluster, AutoCloseable {
       // what the context knows of the replication, it knows of the previous life of the member
       context.getMember().setIncarnation(member.incarnation());
       context.resetState(raft.getLog());
+      // the new life has none of the configurations of the previous one
+      context.setConfigTerm(0);
+      context.setConfigIndex(0);
     }
   }
 
