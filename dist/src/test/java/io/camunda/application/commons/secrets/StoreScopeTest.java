@@ -425,6 +425,10 @@ class StoreScopeTest {
         // case of the host and an explicit default port don't make two servers
         "https://Vault.example.com, -, secret, camunda/, https://vault.example.com:443, -, secret, camunda/, true",
         "https://vault.example.com:8200, -, secret, camunda/, https://other.example.com:8200, -, secret, camunda/, false",
+        // a reverse proxy can route paths of one host to different Vaults
+        "https://proxy.example.com/team-a, -, secret, camunda/, https://proxy.example.com/team-b, -, secret, camunda/, false",
+        "https://proxy.example.com/team-a, -, secret, camunda/, https://proxy.example.com/team-a/, -, secret, camunda/, true",
+        "https://proxy.example.com/team-a, -, secret, camunda/, https://proxy.example.com, -, secret, camunda/, false",
         "https://vault.example.com:8200, team-a, secret, camunda/, https://vault.example.com:8200, team-b, secret, camunda/, false",
         "https://vault.example.com:8200, -, secret, camunda/, https://vault.example.com:8200, -, kv, camunda/, false",
         "https://vault.example.com:8200, -, secret, jobs/, https://vault.example.com:8200, -, secret, config/, false",

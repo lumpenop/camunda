@@ -285,9 +285,10 @@ record StoreScope(
   }
 
   /**
-   * The server's scheme, host and port, so that addresses differing only in case or an explicit
-   * default port match. An address that doesn't parse is kept as written, and building its store
-   * rejects it.
+   * The server's scheme, host, port and path, so that addresses differing only in the case of the
+   * host, an explicit default port or a trailing slash match. The path is kept, as a reverse proxy
+   * can route paths of one host to different Vaults. An address that doesn't parse is kept as
+   * written, and building its store rejects it.
    */
   private static String server(final String address) {
     final URI uri;
@@ -302,7 +303,8 @@ record StoreScope(
     final var scheme = uri.getScheme().toLowerCase(Locale.ROOT);
     final int port =
         uri.getPort() != -1 ? uri.getPort() : "http".equals(scheme) ? HTTP_PORT : HTTPS_PORT;
-    return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port;
+    final var path = Objects.requireNonNullElse(uri.getRawPath(), "").replaceAll("/+$", "");
+    return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port + path;
   }
 
   /** Walks the directories below a directory, without following symlinks, looking for one. */
