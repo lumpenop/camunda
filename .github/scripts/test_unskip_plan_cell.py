@@ -204,6 +204,19 @@ class TestPlan:
         assert result["spec_paths"] == []
         assert result["fallback"] is False
 
+    def test_a_listing_with_load_errors_falls_back_to_every_candidate(self):
+        broken = listing([("tests/operate/dashboard.spec.ts", "chromium")])
+        broken["errors"] = [{"message": "SyntaxError", "location": {
+            "file": "tests/operate/operations.spec.ts"}}]
+        result = p.plan(SCOPE, broken, "e2e")
+        assert result["spec_paths"] == p.candidate_paths(SCOPE, "e2e")
+        assert result["fallback"] is True
+
+    def test_a_listing_with_an_empty_errors_list_still_prunes(self):
+        clean = listing([("tests/operate/dashboard.spec.ts", "chromium")])
+        clean["errors"] = []
+        assert p.plan(SCOPE, clean, "e2e")["spec_paths"] == ["tests/operate/dashboard.spec.ts"]
+
     def test_unreadable_list_falls_back_to_every_candidate(self):
         result = p.plan(SCOPE, None, "api")
         assert result["spec_paths"] == p.candidate_paths(SCOPE, "api")

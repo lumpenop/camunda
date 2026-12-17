@@ -17,8 +17,8 @@ Subcommands:
                 `run=false` when nothing executes here, so the cell can exit
                 before standing up an environment.
 
-An unreadable or empty `--list` result never prunes: the cell falls back to
-running every candidate path with no project filter.
+An unreadable or empty `--list` result, or one that reports load errors, never
+prunes: the cell falls back to running every candidate path with no project filter.
 """
 
 import argparse
@@ -130,7 +130,10 @@ def plan(scope, listing, category, suite_dir=None):
     sees it — or it simply does not run in this dimension and is pruned.
     """
     candidates = candidate_paths(scope, category)
-    if listing is None:
+    # A spec that fails to load is missing from the suites and reported under
+    # "errors" instead, so a listing with errors cannot prune: every candidate
+    # runs and the broken spec fails there.
+    if not isinstance(listing, dict) or listing.get("errors"):
         return {
             "spec_paths": candidates,
             "projects": [],
