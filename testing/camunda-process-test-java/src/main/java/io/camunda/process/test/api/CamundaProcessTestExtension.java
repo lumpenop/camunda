@@ -574,6 +574,23 @@ public class CamundaProcessTestExtension
   }
 
   /**
+   * Configure the physical tenant of the remote runtime to run the tests on. The extension
+   * configures the client with this physical tenant and deletes the data after each test through
+   * the purge of this physical tenant instead of the purge of the whole cluster.
+   *
+   * <p>Only applies to the {@link CamundaProcessTestRuntimeMode#REMOTE} runtime mode. The ID must
+   * be lowercase alphanumeric ({@code [a-z0-9]+}) and at most 64 characters long.
+   *
+   * @param remotePhysicalTenantId the ID of the physical tenant
+   * @return the extension builder
+   */
+  public CamundaProcessTestExtension withRemotePhysicalTenantId(
+      final String remotePhysicalTenantId) {
+    runtimeBuilder.withRemotePhysicalTenantId(remotePhysicalTenantId);
+    return this;
+  }
+
+  /**
    * Configures the coverage report to exclude the given processes.
    *
    * @param processDefinitionIds the IDs of the process definitions to exclude
