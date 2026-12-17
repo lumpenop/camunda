@@ -104,7 +104,12 @@ fi
 # Nothing the tests started may outlive the run, so no process of the agent
 # user is left to change what the runner reads next.
 /usr/local/bin/oc-agent-kill || exit 1
-[ -z "$stdout_file" ] || cp -- "$out" "$stdout_file" || exit 1
+# A rename replaces the path itself: it never writes through a symlink or into
+# a directory the tests left there, and a sticky /tmp refuses one they own.
+if [ -n "$stdout_file" ]; then
+  dest=$(mktemp -- "$(dirname -- "$stdout_file")/.oc-agent-stdout.XXXXXX") || exit 1
+  cp -- "$out" "$dest" && mv -fT -- "$dest" "$stdout_file" || { rm -f -- "$dest"; exit 1; }
+fi
 if [ -n "$report" ]; then
   # Read as the agent user, so a symlink the tests left cannot reach a runner
   # file, and only a regular file under the cap: a FIFO or /dev/zero cannot

@@ -207,19 +207,19 @@ jobs:
             # error. Only an UNPARSEABLE report means "cannot prune", and the
             # planner then falls back to running every candidate.
             oc-agent-playwright --env "CAMUNDA_TASKLIST_V2_MODE_ENABLED=${CAMUNDA_TASKLIST_V2_MODE_ENABLED}" \
-              --stdout /tmp/pw-list.json -- --list --reporter=json "${paths[@]}" \
-              2>/tmp/pw-list.err || true
-            if ! python3 -c "import sys,json; json.load(open('/tmp/pw-list.json'))" 2>/dev/null \
-               && ! grep -q '^{' /tmp/pw-list.json 2>/dev/null; then
+              --stdout "$RUNNER_TEMP/pw-list.json" -- --list --reporter=json "${paths[@]}" \
+              2>"$RUNNER_TEMP/pw-list.err" || true
+            if ! python3 -c 'import sys,json; json.load(open(sys.argv[1]))' "$RUNNER_TEMP/pw-list.json" 2>/dev/null \
+               && ! grep -q '^{' "$RUNNER_TEMP/pw-list.json" 2>/dev/null; then
               echo "::warning::playwright --list produced no usable report; skipping the prune step"
-              tail -20 /tmp/pw-list.err || true
-              rm -f /tmp/pw-list.json
+              tail -20 "$RUNNER_TEMP/pw-list.err" || true
+              rm -f "$RUNNER_TEMP/pw-list.json"
             fi
           fi
 
           python3 "$scripts/unskip-plan-cell.py" plan \
             --scope /tmp/scope/unskip-scope.json \
-            --list /tmp/pw-list.json \
+            --list "$RUNNER_TEMP/pw-list.json" \
             --suite-dir /home/agent/run \
             --category "$CATEGORY" --cell "$CELL" \
             --database "$DATABASE" --tasklist-mode "$TASKLIST_MODE" \
@@ -422,7 +422,7 @@ jobs:
 
           cd /etc/oc-agent/cwd
           # The transcript stays on this runner: job logs and artifacts are public.
-          install -m 600 /dev/null /tmp/unskip-agent-output.md
+          install -m 600 /dev/null "$RUNNER_TEMP/unskip-agent-output.md"
           timeout $(( deadline + 5 * 60 - $(date +%s) )) \
             claude -p "$prompt" \
               --tools Read,Edit,Write,Bash \
@@ -432,7 +432,7 @@ jobs:
               --settings /etc/oc-agent/claude-settings.json \
               --allowedTools "${allowed[@]}" \
               --disallowedTools "${denied[@]}" \
-              > /tmp/unskip-agent-output.md 2>&1 \
+              > "$RUNNER_TEMP/unskip-agent-output.md" 2>&1 \
             || echo "::warning::the agent exited non-zero or hit its deadline"
 
       # Every file the agent changed, against the commit it started from. The
